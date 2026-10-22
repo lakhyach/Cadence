@@ -307,6 +307,14 @@ vercel deploy --prod --yes
 vercel env add VITE_API_URL production   # https://cadence-api-bi9a.onrender.com
 ```
 
+This repository is a **monorepo** — the Vite SPA lives in `frontend/`, not at the
+repo root. For **Git-triggered** deployments the Vercel project's *Root Directory*
+must therefore be set to `frontend` (Settings → Build & Deployment → Root
+Directory); the `cadence-health` project is connected to `lakhyach/Cadence` with
+`main` as the production branch, so every push to `main` now auto-deploys. Pushes
+to other branches create preview deployments. (The `vercel deploy` CLI flow above
+is still valid for a one-off manual upload from `frontend/`.)
+
 **Backend** — a production-shaped Compose stack (Postgres + Redis + API) is
 provided; object storage is expected to be a managed S3-compatible bucket that
 you point the `S3_*` variables at (the compose file documents an optional
