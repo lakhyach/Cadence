@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
@@ -20,4 +21,14 @@ export default defineConfig({
     outDir: 'build',
     sourcemap: false,
   },
+  test: {
+    environment: 'jsdom',
+    globals: true,
+    setupFiles: './src/test/setup.js',
+    // Unit/component tests live beside source; the browser-driven specs in e2e/
+    // are Playwright's, not Vitest's, so keep them out of this runner.
+    include: ['src/**/*.test.{js,jsx}'],
+    exclude: ['e2e/**', 'node_modules/**'],
+  },
 });
+

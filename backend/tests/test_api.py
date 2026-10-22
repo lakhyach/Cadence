@@ -208,7 +208,8 @@ def test_triage_queue_provider_only(patient, clinician):
     assert patient.get("/triage/queue").status_code == 403
     q = clinician.get("/triage/queue")
     assert q.status_code == 200
-    assert isinstance(q.json(), list)
+    body = q.json()
+    assert isinstance(body, dict) and "items" in body and "total" in body
 
 
 def test_triage_queue_serializes_level_as_lowercase(patient, clinician):
@@ -216,7 +217,7 @@ def test_triage_queue_serializes_level_as_lowercase(patient, clinician):
         "/consultations",
         json={"chief_complaint": "Chest pain", "symptoms": "chest pain"},
     )
-    q = clinician.get("/triage/queue").json()
+    q = clinician.get("/triage/queue").json()["items"]
     levels = {row["triage_level"] for row in q if row["triage_level"]}
     assert "critical" in levels
     assert not any("." in lvl for lvl in levels)
@@ -323,6 +324,8 @@ def test_audit_records_change_shape_not_clinical_text(patient, clinician, admin)
         "/consultations", json={"chief_complaint": "Headache", "symptoms": "headache"}
     ).json()["id"]
     secret_text = "VERY-PRIVATE-CLINICAL-NOTE"
+    # Legal lifecycle: pending -> in_progress -> completed.
+    clinician.patch(f"/consultations/{cid}", json={"status": "in_progress"})
     clinician.patch(
         f"/consultations/{cid}",
         json={"treatment_plan": secret_text, "status": "completed"},
@@ -332,3 +335,138 @@ def test_audit_records_change_shape_not_clinical_text(patient, clinician, admin)
     assert update_rows
     assert all(secret_text not in json.dumps(r["details"]) for r in update_rows)
     assert "treatment_plan" in update_rows[0]["details"]["fields"]
+
+
+# --- Triage queue: filtering, search, sorting, pagination --------------------
+def _uniq() -> str:
+    import uuid
+
+    return uuid.uuid4().hex[:8]
+
+
+def test_triage_queue_pagination_envelope(patient, clinician):
+    tag = _uniq()
+    ids = set()
+    for _ in range(3):
+        res = patient.post(
+            "/consultations",
+            json={"chief_complaint": f"{tag} case", "symptoms": "fever"},
+        )
+        ids.add(res.json()["id"])
+    body = clinician.get("/triage/queue", params={"q": tag, "page_size": 2}).json()
+    assert body["page"] == 1
+    assert body["page_size"] == 2
+    assert body["total"] >= 3
+    assert body["pages"] >= 2
+    assert len(body["items"]) == 2
+
+
+def test_triage_queue_filter_by_level(patient, clinician):
+    tag = _uniq()
+    cid = patient.post(
+        "/consultations",
+        json={"chief_complaint": tag, "symptoms": "chest pain, shortness of breath"},
+    ).json()["id"]
+    body = clinician.get("/triage/queue", params={"level": "critical", "q": tag}).json()
+    assert all(r["triage_level"] == "critical" for r in body["items"])
+    assert cid in {r["id"] for r in body["items"]}
+
+
+def test_triage_queue_search_matches_complaint_and_patient(patient, clinician):
+    tag = _uniq()
+    cid = patient.post(
+        "/consultations", json={"chief_complaint": f"{tag} needlestick", "symptoms": "pain"}
+    ).json()["id"]
+    body = clinician.get("/triage/queue", params={"q": tag}).json()
+    assert {r["id"] for r in body["items"]} == {cid}
+
+
+def test_triage_queue_sort_created_is_monotonic(patient, clinician):
+    patient.post("/consultations", json={"chief_complaint": f"{_uniq()} a", "symptoms": "fever"})
+    patient.post("/consultations", json={"chief_complaint": f"{_uniq()} b", "symptoms": "fever"})
+    items = clinician.get("/triage/queue", params={"sort": "created_asc", "page_size": 100}).json()["items"]
+    stamps = [r["created_at"] for r in items]
+    assert stamps == sorted(stamps)
+
+
+def test_triage_queue_hides_terminal_by_default(patient, clinician):
+    cid = patient.post(
+        "/consultations", json={"chief_complaint": f"{_uniq()} done", "symptoms": "fever"}
+    ).json()["id"]
+    clinician.patch(f"/consultations/{cid}", json={"status": "in_progress"})
+    clinician.patch(f"/consultations/{cid}", json={"status": "completed"})
+    default_ids = {r["id"] for r in clinician.get("/triage/queue").json()["items"]}
+    assert cid not in default_ids
+    completed_ids = {
+        r["id"] for r in clinician.get("/triage/queue", params={"status": "completed"}).json()["items"]
+    }
+    assert cid in completed_ids
+
+
+# --- Consultation lifecycle, assignment and timeline -------------------------
+def test_lifecycle_rejects_illegal_transition(patient, clinician):
+    cid = patient.post(
+        "/consultations", json={"chief_complaint": _uniq(), "symptoms": "fever"}
+    ).json()["id"]
+    # pending -> completed is not a legal jump.
+    bad = clinician.patch(f"/consultations/{cid}", json={"status": "completed"})
+    assert bad.status_code == 409
+    assert "Illegal status transition" in bad.json()["detail"]
+
+
+def test_claim_assigns_and_opens_case(patient, clinician):
+    cid = patient.post(
+        "/consultations", json={"chief_complaint": _uniq(), "symptoms": "fever"}
+    ).json()["id"]
+    claimed = clinician.post(f"/consultations/{cid}/claim")
+    assert claimed.status_code == 200
+    body = claimed.json()
+    assert body["provider_id"] is not None
+    assert body["status"] == "in_progress"
+
+
+def test_claim_conflict_between_providers(client, patient):
+    cid = patient.post(
+        "/consultations", json={"chief_complaint": _uniq(), "symptoms": "fever"}
+    ).json()["id"]
+    # Register two fresh providers to make the conflict deterministic.
+    tag = _uniq()
+    register(client, email=f"a{tag}@example.com", password="password123", full_name="Prov A", role="physician")
+    a = login(client, f"a{tag}@example.com", "password123")
+    register(client, email=f"b{tag}@example.com", password="password123", full_name="Prov B", role="nurse")
+    b = login(client, f"b{tag}@example.com", "password123")
+    assert a.post(f"/consultations/{cid}/claim").status_code == 200
+    conflict = b.post(f"/consultations/{cid}/claim")
+    assert conflict.status_code == 409
+
+
+def test_claim_requires_provider(patient):
+    cid = patient.post(
+        "/consultations", json={"chief_complaint": _uniq(), "symptoms": "fever"}
+    ).json()["id"]
+    assert patient.post(f"/consultations/{cid}/claim").status_code == 403
+
+
+def test_consultation_timeline_records_lifecycle(patient, clinician):
+    cid = patient.post(
+        "/consultations", json={"chief_complaint": _uniq(), "symptoms": "fever"}
+    ).json()["id"]
+    clinician.post(f"/consultations/{cid}/claim")
+    clinician.patch(f"/consultations/{cid}", json={"treatment_plan": "Rest and fluids"})
+    events = clinician.get(f"/consultations/{cid}/events").json()
+    types = {e["type"] for e in events}
+    assert {"created", "assigned", "status_changed", "reviewed"} <= types
+    # Timeline exposes only status/actor metadata, never clinical free text.
+    assert all("Rest and fluids" not in json.dumps(e) for e in events)
+
+
+def test_timeline_object_level_access(client, patient):
+    cid = patient.post(
+        "/consultations", json={"chief_complaint": _uniq(), "symptoms": "fever"}
+    ).json()["id"]
+    tag = _uniq()
+    register(client, email=f"snoop{tag}@example.com", password="password123", full_name="Snoop", role="patient")
+    other = login(client, f"snoop{tag}@example.com", "password123")
+    assert other.get(f"/consultations/{cid}/events").status_code == 403
+    assert patient.get(f"/consultations/{cid}/events").status_code == 200
+

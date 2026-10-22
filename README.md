@@ -2,6 +2,11 @@
 
 [![CI](https://github.com/lakhyach/Cadence/actions/workflows/ci.yml/badge.svg)](https://github.com/lakhyach/Cadence/actions/workflows/ci.yml)
 
+**Live frontend (Vercel):** <https://cadence-health-orcin.vercel.app> — the SPA is
+deployed and serving. It is a static client; a full end-to-end login also needs
+the API hosted (see [Deployment](#deployment-production-topology) — the backend
+is packaged and ready but requires a persistent host + database you provision).
+
 **A clinical coordination workspace for intake, triage prioritisation, imaging, and care-team review — with an honest line between software and medicine.**
 
 Cadence is an original redesign and rebuild of the open-source
@@ -29,11 +34,19 @@ preserved in the [LICENSE](LICENSE) file.
 - **Patient intake** — patients submit a chief complaint and symptoms; a
   deterministic prioritisation engine assigns a triage level, score, matched
   red-flags, and a clinical disclaimer.
-- **Clinician review** — providers work a live triage queue ordered by score,
-  open any case, and record differential notes, a treatment plan, and status.
+- **Clinician review** — providers work a live triage queue with **server-side
+  filtering, search, sorting and pagination** (a reusable `Page` envelope),
+  **claim** an unassigned case (which takes ownership and opens it), and record
+  differential notes, a treatment plan, and status.
+- **Care lifecycle & timeline** — the consultation status follows a
+  **server-enforced lifecycle** (illegal transitions are rejected with `409`,
+  never silently written), and every assignment, transition and review is
+  captured on an append-only **clinical timeline** — kept distinct from the
+  security audit trail.
 - **Medical imaging** — authenticated upload with content-type, size, and
-  pixel-header validation (JPEG/PNG/WebP only), server-side storage, and
-  per-object access control. Analysis is delegated to the honest AI boundary.
+  pixel-header validation (JPEG/PNG/WebP only), **pluggable storage** (local
+  disk or any S3-compatible object store), and per-object access control.
+  Analysis is delegated to the honest AI boundary.
 - **Audit log** — security-relevant actions (registration, logins, **failed
   logins**, case create/update, profile edits, uploads) are recorded server-side
   with actor, resource, IP, and detail, and surfaced to admins.
@@ -69,9 +82,9 @@ Real captures from the local stack (`npm run screenshots` regenerates them):
 | Sessions | Opaque random tokens, stored as SHA-256 hashes, revoked server-side; HttpOnly `SameSite` cookies + double-submit CSRF + origin guard |
 | Rate limiting | Redis Lua atomic sliding window (shared across workers, fail-closed) with an in-process fallback for zero-infra dev |
 | Frontend | React 18, React Router v7, **Vite**, axios, hand-authored CSS design tokens (no component library), self-hosted variable fonts |
-| Testing | pytest + FastAPI TestClient (backend), **Playwright** (browser E2E) |
-| Database | **SQLite** by default (zero-infra local dev/tests); **PostgreSQL** for production |
-| Storage | Local filesystem abstraction (`STORAGE_DIR`), path-safe keys, object-level access control |
+| Testing | pytest + FastAPI TestClient (backend), **Vitest + React Testing Library** (frontend unit/component), **Playwright** (browser E2E) |
+| Database | **SQLite** by default (zero-infra local dev/tests); **PostgreSQL** for production; schema via **Alembic** |
+| Storage | Pluggable imaging backend — local filesystem (`STORAGE_DIR`) or **S3-compatible object storage** (AWS S3, Cloudflare R2, MinIO); path-safe keys, object-level access control |
 
 ## Architecture
 
@@ -104,7 +117,7 @@ flowchart LR
 | `security.py` | opaque cookie sessions, bcrypt hashing, RBAC + object-level guards, rate-limit hooks |
 | `models.py` / `schemas.py` | SQLAlchemy domain models / validated request-response types |
 | `database.py` | engine + session factory, SQLite ↔ PostgreSQL portable |
-| `storage.py` | upload validation (MIME, magic bytes, size, path-safe keys) |
+| `storage.py` | upload validation (MIME, magic bytes, size, path-safe keys) over a pluggable local/S3 object store |
 | `triage_engine.py` | deterministic prioritisation aid — labelled *not a diagnosis* |
 | `ai_provider.py` | honest clinical-vision boundary; never fabricates |
 | `audit.py` | server-side security event log |
@@ -192,15 +205,23 @@ as a hint only in dev-mode builds.
 ## Testing
 
 ```bash
-# Backend API + security + rate-limit tests (isolated temp SQLite DB)
+# Backend API + security + rate-limit + storage tests (isolated temp SQLite DB)
 python -m pytest
 
-# Browser E2E (boots the real API + Vite against a throwaway .e2e database)
+# Frontend unit / component tests (Vitest + React Testing Library)
 cd frontend
 npm install
+npm test
+
+# Browser E2E (boots the real API + Vite against a throwaway .e2e database)
 npx playwright install chromium
 npm run test:e2e
 ```
+
+CI (`.github/workflows/ci.yml`) runs all three plus a **real Redis** and a
+**real MinIO** so the rate-limit and S3 object-storage tests actually execute
+rather than skip (the workflow fails if they are skipped), an **Alembic
+migration round-trip**, and `pip-audit` / `npm audit`.
 
 Regenerate the README screenshots anytime with `npm run screenshots` (boots its
 own throwaway stack on ports 8001/3001 and writes to `docs/img/`).
@@ -227,16 +248,19 @@ environment; no secrets are committed. Key variables:
 | `RATE_LIMIT_WINDOW_SECONDS` / `RATE_LIMIT_AUTH` / `RATE_LIMIT_UPLOAD` / `RATE_LIMIT_DEFAULT` | `60` / `10` / `20` / `120` | Atomic sliding-window budgets |
 | `RATE_LIMIT_FAIL_CLOSED` | `true` | Redis outage → `503`, never unlimited traffic |
 | `ALLOW_STAFF_SELF_REGISTRATION` | `false` | Only consulted in production: whether non-patient roles may self-register (they may not, by default) |
-| `STORAGE_DIR` | `./storage` | Git-ignored upload location |
+| `STORAGE_DIR` | `./storage` | Git-ignored upload location when `STORAGE_BACKEND=local` |
+| `STORAGE_BACKEND` | `local` | `local` or `s3`; production requires `s3` (durable object storage) |
+| `S3_ENDPOINT_URL` / `S3_BUCKET` / `S3_REGION` / `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` / `S3_PREFIX` | — | S3-compatible object store (AWS S3, R2, MinIO); blank endpoint = real AWS |
 | `MAX_UPLOAD_BYTES` | `10485760` | 10 MiB per image |
-| `MEDGEMMA_ENABLED` / `MEDGEMMA_ENDPOINT` / `MEDGEMMA_API_TOKEN` | off | Opt-in clinical-vision endpoint (see below) |
+| `CLINICAL_AI_ENABLED` / `CLINICAL_AI_ENDPOINT` / `CLINICAL_AI_API_TOKEN` | off | Opt-in, provider-neutral clinical-vision endpoint (see below) |
 
 ### Production security gate
 
 With `CADENCE_ENV=production`, startup **fails fast** unless you provide a
-**PostgreSQL** `DATABASE_URL`, explicit (non-wildcard) `CORS_ORIGINS`, and a
-`REDIS_URL`. Cookie flags are validated too (`SameSite=none` requires
-`Secure`). This prevents accidentally shipping insecure defaults.
+**PostgreSQL** `DATABASE_URL`, explicit (non-wildcard) `CORS_ORIGINS`, a
+`REDIS_URL`, and `STORAGE_BACKEND=s3` (durable object storage, not the
+container's ephemeral disk). Cookie flags are validated too (`SameSite=none`
+requires `Secure`). This prevents accidentally shipping insecure defaults.
 
 ### Database migrations
 
@@ -250,6 +274,49 @@ alembic upgrade head
 
 The initial revision is in `backend/cadence/migrations/versions/`; the
 round-trip (upgrade → downgrade → upgrade) is verified against SQLite.
+
+## Deployment (production topology)
+
+Cadence is designed as a **static frontend** plus a **stateful API**, deployed
+independently:
+
+| Piece | Where | Notes |
+| --- | --- | --- |
+| Frontend (Vite SPA) | **Vercel** | `frontend/vercel.json` sets build/preview output (`build/`), SPA rewrites and security headers. Live: <https://cadence-health-orcin.vercel.app> |
+| API (FastAPI) | any ASGI/container host | `backend/cadence/Dockerfile`; long-lived uvicorn process |
+| PostgreSQL | managed | system of record |
+| Redis | managed | shared rate limiting across workers |
+| Object storage | S3 / R2 / MinIO | durable medical imaging (`STORAGE_BACKEND=s3`) |
+
+**Frontend → Vercel** (already done for this repo):
+
+```bash
+cd frontend
+vercel link --project cadence-health --yes
+vercel deploy --prod --yes
+# Then set the API origin the SPA should call (build-time, non-secret):
+vercel env add VITE_API_URL production   # e.g. https://api.your-host
+```
+
+**Backend** — a production-shaped Compose stack (Postgres + Redis + MinIO + API)
+is provided. Copy `.env.production.example` → `.env`, fill in secrets, then:
+
+```bash
+docker compose -f docker-compose.prod.yml up -d --build
+docker compose -f docker-compose.prod.yml exec api alembic upgrade head
+```
+
+Because the SPA and API sit on **different origins** in this topology, the API
+must be configured with `CORS_ORIGINS=https://cadence-health-orcin.vercel.app`,
+`COOKIE_SAMESITE=none` and `COOKIE_SECURE=true` so credentialed session/CSRF
+cookies flow cross-site over HTTPS. Point `VITE_API_URL` at the deployed API
+origin.
+
+> **Honest status.** The frontend is deployed and verified live. The backend is
+> fully packaged and CI-verified, but is **not** hosted here: a public
+> deployment needs a persistent container host and managed Postgres/Redis/object
+> storage, which require an account/billing I cannot provision autonomously. The
+> commands above are the complete, ready-to-run path once you have those.
 
 ## Security model
 
@@ -292,15 +359,17 @@ round-trip (upgrade → downgrade → upgrade) is verified against SQLite.
 To enable it, host or point to a clinical-vision service you trust, then set:
 
 ```bash
-MEDGEMMA_ENABLED=true
-MEDGEMMA_ENDPOINT=https://your-model-host/analyze
-MEDGEMMA_API_TOKEN=<token>
+CLINICAL_AI_ENABLED=true
+CLINICAL_AI_ENDPOINT=https://your-model-host/analyze
+CLINICAL_AI_API_TOKEN=<token>
 ```
 
-The legacy MedGemma experiment files (`medgemma_service.py`,
-`gradio_medgemma_service.py`, `MEDGEMMA_INTEGRATION.md` — all under
-[`legacy/medgemma-experiment/`](legacy/README.md)) document that earlier
-architecture and are not part of the running Cadence service.
+The variable names are deliberately provider-neutral — the integration works
+with any HTTP clinical-vision endpoint you operate (a self-hosted MedGemma
+service is just one example). The legacy MedGemma experiment files
+(`medgemma_service.py`, `gradio_medgemma_service.py`, `MEDGEMMA_INTEGRATION.md`
+— all under [`legacy/medgemma-experiment/`](legacy/README.md)) document that
+earlier architecture and are not part of the running Cadence service.
 
 Cadence deliberately does **not** claim model accuracy, benchmarks, or
 "clinical-grade" performance it cannot substantiate. Any model output is an
@@ -310,8 +379,9 @@ Cadence deliberately does **not** claim model accuracy, benchmarks, or
 
 - No MFA and no password-reset flow (there is no email infrastructure to do it
   honestly); sessions are single-device until revocation.
-- File storage is local-disk; multi-node deployments need to mount shared,
-  access-controlled storage.
+- Imaging storage is pluggable (local disk or S3-compatible object storage); the
+  local driver is for single-node dev, and production requires the S3 backend.
+  There is no virus scanning of uploads beyond format/pixel validation.
 - The audit trail is query-only and admin-scoped; there is no export pipeline.
 - Triage scoring is a fixed heuristic table — transparent by design, not a
   medical model, and not calibrated to any specific clinical protocol.
@@ -320,15 +390,15 @@ Cadence deliberately does **not** claim model accuracy, benchmarks, or
 
 - Upstream project: [MedFlow-V1](https://github.com/Assem-ElQersh/MedFlow-V1)
   © Assem El Qersh, MIT License — the starting point this rebuild began from.
-- The visual and interaction craft of this rewrite was studied (structure and
-  feel only — no code or assets were taken) from the portfolios of
-  **Hearth & Form**, **Dayvolta**, **Kyorva**, and **Veloce**, whose treatment
-  of editorial typography, restrained motion, and disciplined palettes set the
-  bar this UI aimed at.
+  Cadence Health is an independent redesign and rebuild; the upstream license
+  and attribution are preserved above and in [LICENSE](LICENSE).
+- The visual and interaction design continues the author's own editorial design
+  language — restrained palettes, self-hosted variable type, and disciplined
+  motion — developed independently for this project.
 - Types: [Inter](https://rsms.me/inter/) and
   [Space Grotesk](https://github.com/floriankarsten/space-grotesk), both
   self-hosted via `@fontsource` (SIL OFL).
-- Logo and favicon are original SVG works created for this project.
+- Logo, favicon and social preview are original works created for this project.
 
 ## Medical disclaimer
 

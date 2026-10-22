@@ -11,7 +11,7 @@ flowchart LR
     API --> DB[("PostgreSQL prod<br/>SQLite dev")]
     API --> DISK[("Local disk storage<br/>STORAGE_DIR volume")]
     API -.->|"optional REDIS_URL"| REDIS[("Redis<br/>shared rate limiting")]
-    API -.->|"optional MEDGEMMA_ENDPOINT"| AI["Clinical AI provider<br/>(honest boundary)"]
+    API -.->|"optional CLINICAL_AI_ENDPOINT"| AI["Clinical AI provider<br/>(honest boundary)"]
 ```
 
 ## Backend module map (`backend/cadence/`)

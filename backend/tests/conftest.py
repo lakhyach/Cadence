@@ -17,7 +17,7 @@ os.environ["DATABASE_URL"] = f"sqlite:///{_tmp.name}"
 os.environ["CADENCE_ENV"] = "development"
 os.environ["CORS_ORIGINS"] = "http://localhost:3000"
 os.environ["STORAGE_DIR"] = tempfile.mkdtemp()
-os.environ["MEDGEMMA_ENABLED"] = "false"
+os.environ["CLINICAL_AI_ENABLED"] = "false"
 os.environ["COOKIE_SECURE"] = "false"
 # Headroom so the rate limiter never throttles the test suite. Rate-limit
 # behaviour itself is exercised in dedicated tests that set tight limits.

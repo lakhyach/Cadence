@@ -164,6 +164,40 @@ class Consultation(Base):
     medical_images: Mapped[list["MedicalImage"]] = relationship(
         back_populates="consultation", cascade="all, delete-orphan"
     )
+    events: Mapped[list["ConsultationEvent"]] = relationship(
+        back_populates="consultation", cascade="all, delete-orphan",
+        order_by="ConsultationEvent.id",
+    )
+
+
+class ConsultationEvent(Base):
+    """Append-only clinical timeline for a single consultation.
+
+    Records lifecycle facts (intake created, provider assignment, status
+    transitions, review recorded) with the acting user and timestamp. This is
+    deliberately separate from the security ``AuditLog``: it is a clinician-
+    facing history of *this case*, surfaced in the UI, and it stores only
+    status/actor metadata — never free-text clinical content.
+    """
+
+    __tablename__ = "consultation_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    consultation_id: Mapped[int] = mapped_column(
+        ForeignKey("consultations.id", ondelete="CASCADE"), index=True
+    )
+    actor_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    type: Mapped[str] = mapped_column(String(32), nullable=False)
+    from_status: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    to_status: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    note: Mapped[str | None] = mapped_column(String(280), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    consultation: Mapped[Consultation] = relationship(back_populates="events")
+    actor: Mapped[User | None] = relationship()
+
 
 
 class MedicalImage(Base):

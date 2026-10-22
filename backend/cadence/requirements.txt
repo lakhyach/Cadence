@@ -12,3 +12,6 @@ httpx==0.27.2
 Pillow==13.0.0
 python-dotenv==1.2.4
 redis==5.2.0
+# Optional durable object-storage driver (STORAGE_BACKEND=s3). Imported lazily,
+# so local development never needs it, but the production image ships it.
+boto3==1.35.90

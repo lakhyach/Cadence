@@ -29,6 +29,56 @@ function fmtDateTime(value) {
   return `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })} · ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
 }
 
+// Mirrors the server's ALLOWED_TRANSITIONS so the UI only ever offers legal
+// next steps; the backend still enforces this and rejects anything else (409).
+const NEXT_STATUSES = {
+  pending: ['in_progress', 'cancelled'],
+  in_progress: ['completed', 'cancelled'],
+  completed: [],
+  cancelled: [],
+};
+
+const STATUS_LABEL = {
+  pending: 'Pending',
+  in_progress: 'In progress',
+  completed: 'Completed',
+  cancelled: 'Cancelled',
+};
+
+const EVENT_LABEL = {
+  created: 'Case created',
+  assigned: 'Case assigned',
+  status_changed: 'Status changed',
+  reviewed: 'Clinical review recorded',
+};
+
+function Timeline({ events }) {
+  if (!events.length) {
+    return <p className="subtle">No activity recorded yet.</p>;
+  }
+  return (
+    <ol className="stack" style={{ gap: 'var(--s-4)', listStyle: 'none', padding: 0, margin: 0 }}>
+      {events.map((ev) => (
+        <li key={ev.id} className="row" style={{ gap: 'var(--s-3)', alignItems: 'flex-start' }}>
+          <span className="badge badge--neutral" style={{ flexShrink: 0, marginTop: 2 }}>
+            {EVENT_LABEL[ev.type] || ev.type}
+          </span>
+          <div>
+            <div style={{ fontSize: '0.9rem' }}>
+              {ev.type === 'status_changed' && ev.from_status && ev.to_status
+                ? `${STATUS_LABEL[ev.from_status] || ev.from_status} → ${STATUS_LABEL[ev.to_status] || ev.to_status}`
+                : ev.note || STATUS_LABEL[ev.to_status] || '—'}
+            </div>
+            <div className="subtle" style={{ fontSize: '0.8rem', marginTop: 2 }}>
+              {ev.actor_name ? `${ev.actor_name} · ` : ''}{fmtDateTime(ev.created_at)}
+            </div>
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 export default function ConsultationDetail() {
   const { id } = useParams();
   const { isProvider } = useAuth();
@@ -36,9 +86,20 @@ export default function ConsultationDetail() {
   const [error, setError] = useState('');
   const [c, setC] = useState(null);
   const [images, setImages] = useState([]);
+  const [events, setEvents] = useState([]);
   const [saving, setSaving] = useState(false);
+  const [claiming, setClaiming] = useState(false);
   const [saved, setSaved] = useState(false);
   const [draft, setDraft] = useState({ status: 'pending', treatment_plan: '', differential_diagnosis: '' });
+
+  const loadEvents = useCallback(async (caseId) => {
+    try {
+      const ev = await api.get(`/consultations/${caseId}/events`);
+      setEvents(ev.data);
+    } catch {
+      /* Timeline is supplementary; never block the case view if it fails. */
+    }
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -53,12 +114,13 @@ export default function ConsultationDetail() {
       });
       const imgs = await api.get('/images');
       setImages(imgs.data.filter((im) => im.consultation_id === Number(id)));
+      await loadEvents(id);
     } catch (err) {
       setError(errorMessage(err, 'Could not load this consultation.'));
     } finally {
       setLoading(false);
     }
-  }, [id]);
+  }, [id, loadEvents]);
 
   useEffect(() => {
     load();
@@ -78,6 +140,7 @@ export default function ConsultationDetail() {
       if (Object.keys(payload).length) {
         const res = await api.patch(`/consultations/${c.id}`, payload);
         setC(res.data);
+        await loadEvents(c.id);
       }
       setSaved(true);
       setTimeout(() => setSaved(false), 2500);
@@ -85,6 +148,21 @@ export default function ConsultationDetail() {
       setError(errorMessage(err, 'Could not save changes.'));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const claim = async () => {
+    setClaiming(true);
+    setError('');
+    try {
+      const res = await api.post(`/consultations/${c.id}/claim`);
+      setC(res.data);
+      setDraft((d) => ({ ...d, status: res.data.status }));
+      await loadEvents(c.id);
+    } catch (err) {
+      setError(errorMessage(err, 'Could not claim this case.'));
+    } finally {
+      setClaiming(false);
     }
   };
 
@@ -106,9 +184,17 @@ export default function ConsultationDetail() {
             {c.triage_score != null && (
               <span className="subtle tnum" style={{ fontSize: '0.82rem' }}>priority score {Number(c.triage_score).toFixed(1)}</span>
             )}
+            {c.provider_id == null && (
+              <span className="subtle" style={{ fontSize: '0.82rem' }}>unassigned</span>
+            )}
           </div>
         </div>
-        <div>
+        <div className="row" style={{ gap: 'var(--s-3)' }}>
+          {isProvider && c.provider_id == null && (
+            <Button size="sm" onClick={claim} disabled={claiming}>
+              {claiming ? 'Claiming…' : 'Claim case'}
+            </Button>
+          )}
           <Link to="/" className="btn btn--secondary btn--sm">Back to dashboard</Link>
         </div>
       </div>
@@ -163,6 +249,12 @@ export default function ConsultationDetail() {
               <p className="subtle">No prioritisation recorded.</p>
             )}
           </Card>
+
+          <Card>
+            <div className="eyebrow" style={{ marginBottom: 'var(--s-3)' }}>History</div>
+            <div className="card__title" style={{ marginBottom: 'var(--s-4)' }}>Case timeline</div>
+            <Timeline events={events} />
+          </Card>
         </div>
 
         <div className="stack">
@@ -192,12 +284,22 @@ export default function ConsultationDetail() {
                   <div className="eyebrow eyebrow--accent" style={{ marginBottom: 4 }}>Clinician entry</div>
                   <div className="card__title">Clinical review</div>
                 </div>
-                <Field label="Status">
-                  <select className="select" value={draft.status} onChange={(e) => setDraft({ ...draft, status: e.target.value })}>
-                    <option value="pending">Pending</option>
-                    <option value="in_progress">In progress</option>
-                    <option value="completed">Completed</option>
-                    <option value="cancelled">Cancelled</option>
+                <Field
+                  label="Status"
+                  hint={NEXT_STATUSES[c.status]?.length
+                    ? undefined
+                    : 'This case is closed — no further transitions are available.'}
+                >
+                  <select
+                    className="select"
+                    value={draft.status}
+                    disabled={NEXT_STATUSES[c.status]?.length === 0}
+                    onChange={(e) => setDraft({ ...draft, status: e.target.value })}
+                  >
+                    <option value={c.status}>{STATUS_LABEL[c.status] || c.status} (current)</option>
+                    {(NEXT_STATUSES[c.status] || []).map((s) => (
+                      <option key={s} value={s}>{STATUS_LABEL[s] || s}</option>
+                    ))}
                   </select>
                 </Field>
                 <Field label="Differential (clinician-entered)">

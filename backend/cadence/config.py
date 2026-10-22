@@ -75,16 +75,30 @@ class Settings:
         "image/jpeg", "image/png", "image/webp",
     )
 
-    # Optional MedGemma / external clinical AI integration boundary.
-    # When unset, the AI provider reports "unavailable" and never fabricates a
-    # diagnosis. See ai_provider.py.
-    medgemma_enabled: bool = field(
-        default_factory=lambda: os.getenv("MEDGEMMA_ENABLED", "false").lower() == "true"
+    # Medical-image storage backend. "local" keeps the zero-infrastructure disk
+    # driver (development / single-container stack); "s3" targets durable object
+    # storage (AWS S3, Cloudflare R2, MinIO, Wasabi, ...) for production, where
+    # an ephemeral container filesystem cannot be trusted to retain imaging.
+    storage_backend: str = field(default_factory=lambda: os.getenv("STORAGE_BACKEND", "local").lower())
+    s3_endpoint_url: str = field(default_factory=lambda: os.getenv("S3_ENDPOINT_URL", ""))
+    s3_bucket: str = field(default_factory=lambda: os.getenv("S3_BUCKET", ""))
+    s3_region: str = field(default_factory=lambda: os.getenv("S3_REGION", ""))
+    s3_access_key_id: str = field(default_factory=lambda: os.getenv("S3_ACCESS_KEY_ID", ""))
+    s3_secret_access_key: str = field(default_factory=lambda: os.getenv("S3_SECRET_ACCESS_KEY", ""))
+    s3_prefix: str = field(default_factory=lambda: os.getenv("S3_PREFIX", "imaging"))
+
+    # Optional external clinical-vision AI integration boundary. The name is
+    # deliberately provider-neutral (e.g. point it at a self-hosted MedGemma or
+    # any clinical-vision endpoint you operate and trust). When unset, the AI
+    # provider reports "unavailable" and never fabricates a diagnosis.
+    # See ai_provider.py.
+    clinical_ai_enabled: bool = field(
+        default_factory=lambda: os.getenv("CLINICAL_AI_ENABLED", "false").lower() == "true"
     )
-    medgemma_endpoint: str = field(default_factory=lambda: os.getenv("MEDGEMMA_ENDPOINT", ""))
-    medgemma_api_token: str = field(default_factory=lambda: os.getenv("MEDGEMMA_API_TOKEN", ""))
-    medgemma_timeout_seconds: float = field(
-        default_factory=lambda: float(os.getenv("MEDGEMMA_TIMEOUT_SECONDS", "20"))
+    clinical_ai_endpoint: str = field(default_factory=lambda: os.getenv("CLINICAL_AI_ENDPOINT", ""))
+    clinical_ai_api_token: str = field(default_factory=lambda: os.getenv("CLINICAL_AI_API_TOKEN", ""))
+    clinical_ai_timeout_seconds: float = field(
+        default_factory=lambda: float(os.getenv("CLINICAL_AI_TIMEOUT_SECONDS", "20"))
     )
 
     # Rate limiting. Redis-backed when REDIS_URL is set (shared across workers);
@@ -145,6 +159,15 @@ class Settings:
                 raise RuntimeError("COOKIE_SAMESITE must be lax, strict, or none.")
             if self.cookie_samesite == "none" and not self.secure_cookies:
                 raise RuntimeError("COOKIE_SAMESITE=none requires Secure cookies.")
+            if self.storage_backend not in {"local", "s3"}:
+                raise RuntimeError("STORAGE_BACKEND must be 'local' or 's3'.")
+            # An ephemeral container filesystem must not be the system of record
+            # for medical imaging in production — require durable object storage.
+            if self.storage_backend == "local":
+                raise RuntimeError(
+                    "Production must set STORAGE_BACKEND=s3 so imaging is persisted "
+                    "to durable object storage, not the container's ephemeral disk."
+                )
 
 
 @lru_cache

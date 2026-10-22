@@ -1,1 +1,1 @@
-"""MedFlow/Cadence backend namespace package."""
+"""Cadence Health backend namespace package."""

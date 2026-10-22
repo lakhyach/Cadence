@@ -30,7 +30,7 @@ export function e2eEnv() {
     STORAGE_DIR: path.join(E2E_DIR, 'storage'),
     CORS_ORIGINS: 'http://localhost:3000',
     COOKIE_SECURE: 'false',
-    MEDGEMMA_ENABLED: 'false',
+    CLINICAL_AI_ENABLED: 'false',
     REDIS_URL: '',
     RATE_LIMIT_AUTH: '100000',
     RATE_LIMIT_UPLOAD: '100000',

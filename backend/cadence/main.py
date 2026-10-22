@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import json
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile, status
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import OAuth2PasswordRequestForm
-from sqlalchemy import text
+from sqlalchemy import or_, text
 from sqlalchemy.orm import Session
 
 from . import ai_provider, audit, ratelimit, storage, triage_engine
@@ -25,6 +26,7 @@ from .models import (
     AnalysisStatus,
     AuditLog,
     Consultation,
+    ConsultationEvent,
     ImageType,
     MedicalImage,
     PatientProfile,
@@ -34,6 +36,7 @@ from .models import (
     UserRole,
 )
 from .schemas import (
+    ConsultationEventOut,
     ConsultationIn,
     ConsultationOut,
     ConsultationUpdateIn,
@@ -42,9 +45,11 @@ from .schemas import (
     ImageAnalysisOut,
     LoginResponse,
     MedicalImageOut,
+    Page,
     PatientProfileIn,
     PatientProfileOut,
     RegisterRequest,
+    TriageQueueRow,
     UserOut,
 )
 from .security import (
@@ -144,6 +149,43 @@ def _visible_consultations(db: Session, user: User) -> list[Consultation]:
 
 def _serialize(obj) -> dict:
     return json.loads(obj.model_dump_json())
+
+
+# --------------------------------------------------------------------------
+# Consultation lifecycle (server-enforced)
+# --------------------------------------------------------------------------
+# Legal status transitions for a case. ``completed`` and ``cancelled`` are
+# terminal; a case only advances through intake -> review -> resolution. The
+# UI mirrors this map, but the server is the source of truth.
+ALLOWED_TRANSITIONS: dict[str, set[str]] = {
+    "pending": {"in_progress", "cancelled"},
+    "in_progress": {"completed", "cancelled"},
+    "completed": set(),
+    "cancelled": set(),
+}
+
+
+def _record_event(
+    db: Session,
+    consultation_id: int,
+    actor_user_id: int | None,
+    type: str,  # noqa: A002 - mirrors the domain term "event type"
+    from_status: str | None = None,
+    to_status: str | None = None,
+    note: str | None = None,
+) -> None:
+    """Append one timeline entry. Callers commit alongside their own changes."""
+    db.add(
+        ConsultationEvent(
+            consultation_id=consultation_id,
+            actor_user_id=actor_user_id,
+            type=type,
+            from_status=from_status,
+            to_status=to_status,
+            note=note,
+        )
+    )
+
 
 
 # --------------------------------------------------------------------------
@@ -329,6 +371,11 @@ def create_consultation(payload: ConsultationIn, user: RequirePatient, db: Sessi
     db.add(consultation)
     db.commit()
     db.refresh(consultation)
+    _record_event(
+        db, consultation.id, user.id, "created",
+        to_status="pending", note="Intake submitted by patient",
+    )
+    db.commit()
     audit.record(
         db, user_id=user.id, action="consultation.create", resource_type="consultation",
         resource_id=consultation.id, details={"triage_level": result.level.value},
@@ -364,44 +411,185 @@ def update_consultation(
     if not consultation:
         raise HTTPException(status_code=404, detail="Consultation not found")
     data = payload.model_dump(exclude_unset=True)
+    from_status = consultation.status
+    new_status = data.pop("status", None)
+
+    # Enforce the lifecycle server-side: an illegal jump is rejected, not
+    # silently written. A no-op (same status) is ignored.
+    if new_status and new_status != from_status:
+        if new_status not in ALLOWED_TRANSITIONS.get(from_status, set()):
+            raise HTTPException(
+                status_code=409,
+                detail=f"Illegal status transition: {from_status} → {new_status}.",
+            )
+        consultation.status = new_status
+        if new_status == "completed":
+            consultation.completed_at = datetime.now(timezone.utc)
+
     for key, value in data.items():
         setattr(consultation, key, value)
-    if data.get("status") == "completed":
-        from datetime import datetime, timezone
 
-        consultation.completed_at = datetime.now(timezone.utc)
+    # Timeline entries describe *what happened*; the audit trail records the
+    # change shape (never the clinical text) for security review.
+    if new_status and new_status != from_status:
+        _record_event(
+            db, consultation.id, user.id, "status_changed",
+            from_status=from_status, to_status=new_status,
+        )
+    if any(k in data for k in ("treatment_plan", "differential_diagnosis")):
+        _record_event(
+            db, consultation.id, user.id, "reviewed",
+            to_status=consultation.status, note="Clinical review recorded",
+        )
     db.commit()
     db.refresh(consultation)
-    # Audit the *shape* of the change, not its clinical content — the
-    # consultation row itself is the clinical record of truth.
+    changed = sorted(set(list(data.keys()) + (["status"] if new_status and new_status != from_status else [])))
     audit.record(
         db, user_id=user.id, action="consultation.update", resource_type="consultation",
         resource_id=consultation.id,
-        details={"fields": sorted(data.keys()), "status": data.get("status") or consultation.status},
+        details={"fields": changed, "status": consultation.status},
     )
     return consultation
 
 
-@app.get("/triage/queue")
-def triage_queue(user: RequireProvider, db: Session = Depends(get_db)):
-    rows = (
-        db.query(Consultation)
-        .filter(Consultation.status != "completed")
-        .order_by(Consultation.triage_score.desc().nullslast())
+@app.post("/consultations/{consultation_id}/claim", response_model=ConsultationOut)
+def claim_consultation(
+    consultation_id: int,
+    user: RequireProvider,
+    db: Session = Depends(get_db),
+):
+    """A provider takes ownership of an unassigned case and opens it for review.
+
+    Assignment is a distinct, auditable action from editing the record, so the
+    queue can show who (if anyone) has picked up each case.
+    """
+    consultation = db.get(Consultation, consultation_id)
+    if not consultation:
+        raise HTTPException(status_code=404, detail="Consultation not found")
+    provider = user.provider_profile
+    if provider is None:
+        raise HTTPException(status_code=403, detail="Provider profile required")
+    if consultation.provider_id is not None and consultation.provider_id != provider.id:
+        raise HTTPException(status_code=409, detail="Already assigned to another provider")
+
+    changed = False
+    if consultation.provider_id is None:
+        consultation.provider_id = provider.id
+        _record_event(
+            db, consultation.id, user.id, "assigned",
+            to_status=consultation.status, note="Case assigned to reviewer",
+        )
+        changed = True
+    if consultation.status == "pending":
+        _record_event(
+            db, consultation.id, user.id, "status_changed",
+            from_status="pending", to_status="in_progress",
+        )
+        consultation.status = "in_progress"
+        changed = True
+
+    if changed:
+        db.commit()
+        db.refresh(consultation)
+        audit.record(
+            db, user_id=user.id, action="consultation.claim", resource_type="consultation",
+            resource_id=consultation.id, details={"status": consultation.status},
+        )
+    return consultation
+
+
+@app.get("/consultations/{consultation_id}/events", response_model=list[ConsultationEventOut])
+def consultation_events(
+    consultation_id: int,
+    user: CurrentUser,
+    db: Session = Depends(get_db),
+):
+    """The clinical timeline for a case, visible to its patient and any provider."""
+    consultation = db.get(Consultation, consultation_id)
+    if not consultation:
+        raise HTTPException(status_code=404, detail="Consultation not found")
+    if not is_provider(user):
+        profile = _patient_profile(db, user)
+        if consultation.patient_id != profile.id:
+            raise HTTPException(status_code=403, detail="Not authorized for this consultation")
+    events = (
+        db.query(ConsultationEvent)
+        .filter(ConsultationEvent.consultation_id == consultation_id)
+        .order_by(ConsultationEvent.id.asc())
         .all()
     )
     return [
-        {
-            "id": c.id,
-            "patient_name": c.patient.user.full_name if c.patient and c.patient.user else "Unknown",
-            "chief_complaint": c.chief_complaint,
-            "triage_level": c.triage_level.value if c.triage_level else None,
-            "triage_score": c.triage_score,
-            "status": c.status,
-            "created_at": c.created_at.isoformat(),
-        }
+        ConsultationEventOut(
+            id=e.id,
+            type=e.type,
+            actor_name=(e.actor.full_name if e.actor else None),
+            from_status=e.from_status,
+            to_status=e.to_status,
+            note=e.note,
+            created_at=e.created_at,
+        )
+        for e in events
+    ]
+
+
+@app.get("/triage/queue", response_model=Page[TriageQueueRow])
+def triage_queue(
+    user: RequireProvider,
+    db: Session = Depends(get_db),
+    level: list[TriageLevel] | None = Query(default=None),
+    status_filter: list[str] | None = Query(default=None, alias="status"),
+    q: str | None = Query(default=None, max_length=200),
+    sort: str = Query(default="score_desc", pattern="^(score_desc|score_asc|created_desc|created_asc)$"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=1, le=100),
+):
+    """Clinician queue with server-side filtering, search, sorting and paging.
+
+    Defaults to the *active* queue (open cases only). Filtering by an explicit
+    ``status`` overrides that default so completed/cancelled cases can be listed.
+    """
+    query = db.query(Consultation)
+    if level:
+        query = query.filter(Consultation.triage_level.in_(level))
+    if status_filter:
+        query = query.filter(Consultation.status.in_(status_filter))
+    else:
+        query = query.filter(Consultation.status.notin_(["completed", "cancelled"]))
+    if q:
+        like = f"%{q}%"
+        query = (
+            query.join(PatientProfile, Consultation.patient_id == PatientProfile.id)
+            .join(User, PatientProfile.user_id == User.id)
+            .filter(or_(Consultation.chief_complaint.ilike(like), User.full_name.ilike(like)))
+        )
+
+    total = query.count()
+    order = {
+        "score_desc": Consultation.triage_score.desc().nullslast(),
+        "score_asc": Consultation.triage_score.asc().nullslast(),
+        "created_desc": Consultation.created_at.desc(),
+        "created_asc": Consultation.created_at.asc(),
+    }[sort]
+    rows = query.order_by(order, Consultation.id.desc()).offset((page - 1) * page_size).limit(page_size).all()
+
+    items = [
+        TriageQueueRow(
+            id=c.id,
+            patient_name=(c.patient.user.full_name if c.patient and c.patient.user else "Unknown"),
+            chief_complaint=c.chief_complaint,
+            triage_level=c.triage_level,
+            triage_score=c.triage_score,
+            status=c.status,
+            provider_id=c.provider_id,
+            created_at=c.created_at,
+        )
         for c in rows
     ]
+    return Page(
+        items=items, total=total, page=page, page_size=page_size,
+        pages=(total + page_size - 1) // page_size,
+    )
+
 
 
 # --------------------------------------------------------------------------

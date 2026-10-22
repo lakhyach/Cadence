@@ -56,9 +56,9 @@ services:
       RATE_LIMIT_FAIL_CLOSED: "true"
       # Clinical AI stays honestly "unavailable" unless you point these at a
       # real, trusted endpoint you operate (see .env.example).
-      MEDGEMMA_ENABLED: ${MEDGEMMA_ENABLED:-false}
-      MEDGEMMA_ENDPOINT: ${MEDGEMMA_ENDPOINT:-}
-      MEDGEMMA_API_TOKEN: ${MEDGEMMA_API_TOKEN:-}
+      CLINICAL_AI_ENABLED: ${CLINICAL_AI_ENABLED:-false}
+      CLINICAL_AI_ENDPOINT: ${CLINICAL_AI_ENDPOINT:-}
+      CLINICAL_AI_API_TOKEN: ${CLINICAL_AI_API_TOKEN:-}
     volumes:
       - api_storage:/data
     depends_on:

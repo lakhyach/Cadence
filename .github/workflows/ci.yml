@@ -17,6 +17,24 @@ jobs:
   backend:
     name: Backend tests (pytest)
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      minio:
+        image: minio/minio:latest
+        ports:
+          - 9000:9000
+        env:
+          MINIO_ROOT_USER: minioadmin
+          MINIO_ROOT_PASSWORD: minioadmin
+        args: server /data
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -31,13 +49,61 @@ jobs:
           pip install pytest pip-audit
       - name: Dependency audit (pip-audit)
         run: pip-audit -r backend/cadence/requirements.txt --progress-spinner off
+      - name: Verify migrations round-trip (SQLite)
+        env:
+          DATABASE_URL: sqlite:///./_ci_migrations.db
+        run: |
+          python -m alembic upgrade head
+          python -m alembic downgrade base
+          python -m alembic upgrade head
+      - name: Wait for MinIO and ensure test bucket
+        run: |
+          python - <<'PY'
+          import time, boto3
+          from botocore.exceptions import BotoCoreError, ConnectionError
+          client = boto3.client(
+              "s3", endpoint_url="http://localhost:9000", region_name="us-east-1",
+              aws_access_key_id="minioadmin", aws_secret_access_key="minioadmin",
+          )
+          for _ in range(30):
+              try:
+                  client.create_bucket(Bucket="cadence-test")
+                  break
+              except client.exceptions.BucketAlreadyOwnedByYou:
+                  break
+              except (BotoCoreError, ConnectionError):
+                  time.sleep(2)
+          else:
+              raise SystemExit("MinIO did not become ready")
+          PY
       - name: Run test suite
         env:
-          CADENCE_TEST_REDIS_URL: ""
+          CADENCE_TEST_REDIS_URL: "redis://localhost:6379/15"
+          CADENCE_TEST_S3_ENDPOINT: "http://localhost:9000"
+          CADENCE_TEST_S3_BUCKET: "cadence-test"
         run: python -m pytest
+      - name: Redis-backed rate limiter runs (not skipped)
+        env:
+          CADENCE_TEST_REDIS_URL: "redis://localhost:6379/15"
+        run: |
+          python -m pytest backend/tests/test_ratelimit_redis.py -q 2>&1 | tee redis.log
+          if grep -qi "skipped" redis.log; then
+            echo "::error::Redis rate-limit tests were skipped — a real Redis is required in CI."
+            exit 1
+          fi
+      - name: S3 object-storage tests run (not skipped)
+        env:
+          CADENCE_TEST_S3_ENDPOINT: "http://localhost:9000"
+          CADENCE_TEST_S3_BUCKET: "cadence-test"
+        run: |
+          python -m pytest backend/tests/test_storage_s3.py -q 2>&1 | tee s3.log
+          if grep -qi "skipped" s3.log; then
+            echo "::error::S3 storage tests were skipped — MinIO is required in CI."
+            exit 1
+          fi
 
   frontend:
-    name: Frontend (lint + build + audit)
+    name: Frontend (lint + unit + build + audit)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -55,6 +121,9 @@ jobs:
       - name: Lint
         working-directory: frontend
         run: npm run lint
+      - name: Unit tests (Vitest)
+        working-directory: frontend
+        run: npm test
       - name: Build
         working-directory: frontend
         run: npm run build

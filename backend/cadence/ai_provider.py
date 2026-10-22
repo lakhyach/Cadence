@@ -1,9 +1,10 @@
 """Clinical AI integration boundary.
 
 This module defines a strict boundary between the application and any external
-medical-AI model (e.g. Google MedGemma). The honest contract:
+medical-AI model (e.g. a self-hosted clinical-vision endpoint you operate).
+The honest contract:
 
- - If no provider is configured (MEDGEMMA_ENABLED is false, or an
+ - If no provider is configured (CLINICAL_AI_ENABLED is false, or an
    endpoint/token is missing), every call returns an ``unavailable`` result.
    The frontend then shows that the model is not connected. We NEVER fabricate
    a model response, confidence score, or clinical finding.
@@ -32,7 +33,7 @@ class AIResult:
     confidence: float | None = None
 
     @classmethod
-    def unavailable(cls, provider: str = "medgemma") -> "AIResult":
+    def unavailable(cls, provider: str = "clinical-ai") -> "AIResult":
         return cls(
             available=False,
             provider=provider,
@@ -53,24 +54,24 @@ class AIResult:
 
 def provider_status() -> str:
     settings = get_settings()
-    if settings.medgemma_enabled and settings.medgemma_endpoint:
-        return "medgemma-configured"
+    if settings.clinical_ai_enabled and settings.clinical_ai_endpoint:
+        return "configured"
     return "none"
 
 
 def analyze_image(content: bytes, image_type: str) -> AIResult:
-    """Call the configured MedGemma/HTTP inference endpoint for an image.
+    """Call the configured clinical-vision HTTP inference endpoint for an image.
 
     Returns AIResult.unavailable() when no provider is configured, so the caller
     can persist an honest 'unavailable' status rather than a fake analysis.
     """
     settings = get_settings()
-    if not (settings.medgemma_enabled and settings.medgemma_endpoint):
+    if not (settings.clinical_ai_enabled and settings.clinical_ai_endpoint):
         return AIResult.unavailable()
 
     headers = {"Content-Type": "application/json"}
-    if settings.medgemma_api_token:
-        headers["Authorization"] = f"Bearer {settings.medgemma_api_token}"
+    if settings.clinical_ai_api_token:
+        headers["Authorization"] = f"Bearer {settings.clinical_ai_api_token}"
 
     import base64
 
@@ -80,25 +81,25 @@ def analyze_image(content: bytes, image_type: str) -> AIResult:
     }
     try:
         resp = httpx.post(
-            settings.medgemma_endpoint,
+            settings.clinical_ai_endpoint,
             json=payload,
             headers=headers,
-            timeout=settings.medgemma_timeout_seconds,
+            timeout=settings.clinical_ai_timeout_seconds,
         )
     except httpx.HTTPError as exc:
-        return AIResult.failed("medgemma", type(exc).__name__)
+        return AIResult.failed("clinical-ai", type(exc).__name__)
 
     if resp.status_code != 200:
-        return AIResult.failed("medgemma", f"HTTP {resp.status_code}")
+        return AIResult.failed("clinical-ai", f"HTTP {resp.status_code}")
 
     try:
         data = resp.json()
     except ValueError:
-        return AIResult.failed("medgemma", "invalid JSON response")
+        return AIResult.failed("clinical-ai", "invalid JSON response")
 
     return AIResult(
         available=True,
-        provider="medgemma",
+        provider="clinical-ai",
         note=data.get("note"),
         findings=data.get("findings") or [],
         recommendation=data.get("recommendation"),

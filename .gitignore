@@ -135,6 +135,9 @@ screenshots/
 test-results/
 playwright-report/
 
+# Vercel CLI local link metadata (project/org ids; auth token lives in ~/.vercel)
+.vercel/
+
 # System Diagrams directory
 System Diagrams/
 

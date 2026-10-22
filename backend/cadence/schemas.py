@@ -2,14 +2,33 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Generic, TypeVar
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 from .models import AnalysisStatus, ImageType, TriageLevel, UserRole
 
+T = TypeVar("T")
+
 
 class ORMModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
+
+
+class Page(BaseModel, Generic[T]):
+    """Uniform pagination envelope.
+
+    Every list endpoint that supports paging returns this shape so the
+    frontend can render counts and page controls from a single contract and
+    the API docs describe one reusable model.
+    """
+
+    items: list[T]
+    total: int
+    page: int
+    page_size: int
+    pages: int
+
 
 
 # --- Auth --------------------------------------------------------------------
@@ -91,6 +110,32 @@ class ConsultationUpdateIn(BaseModel):
     status: str | None = Field(default=None, pattern=r"^(pending|in_progress|completed|cancelled)$")
     treatment_plan: str | None = Field(default=None, max_length=8000)
     differential_diagnosis: str | None = Field(default=None, max_length=8000)
+
+
+class TriageQueueRow(ORMModel):
+    """One row of the clinician triage queue (denormalised patient name)."""
+
+    id: int
+    patient_name: str
+    chief_complaint: str
+    triage_level: TriageLevel | None
+    triage_score: float | None
+    status: str
+    provider_id: int | None
+    created_at: datetime
+
+
+class ConsultationEventOut(ORMModel):
+    """A single, append-only entry on a consultation's clinical timeline."""
+
+    id: int
+    type: str
+    actor_name: str | None
+    from_status: str | None
+    to_status: str | None
+    note: str | None
+    created_at: datetime
+
 
 
 # --- Imaging -----------------------------------------------------------------
