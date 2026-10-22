@@ -1,135 +1,96 @@
-version: '3.8'
-
-# IMPORTANT: This docker-compose.yml requires a .env file in the same directory
-# Copy env_variables.txt to .env and modify as needed
-# Example: cp env_variables.txt .env
+# Cadence — local Docker stack (Postgres + Redis + consolidated API + SPA).
+#
+# Upstream note: this file previously described the original MedFlow
+# micro-service split (api-gateway, patient/triage/imaging/clinical/ai
+# services, MinIO). That legacy material now lives under legacy/ for
+# reference only; the running product is the consolidated backend/cadence
+# API, so this stack matches what the app actually is.
+#
+# Usage:
+#   docker compose up --build       # http://localhost:3000 (SPA proxies /api/)
+#   All values below carry safe local-development defaults; override them in
+#   a .env file (never commit real secrets). Redis and Postgres are NOT
+#   published to the host — only the SPA port is exposed.
 
 services:
-  # Database Services
-  postgres:
-    image: postgres:15
+  db:
+    image: postgres:15-alpine
     environment:
-      POSTGRES_DB: ${POSTGRES_DB}
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-    ports:
-      - "5432:5432"
+      POSTGRES_DB: ${POSTGRES_DB:-cadence}
+      POSTGRES_USER: ${POSTGRES_USER:-cadence}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cadence_dev_only}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cadence} -d ${POSTGRES_DB:-cadence}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   redis:
     image: redis:7-alpine
-    ports:
-      - "6379:6379"
+    # Internal-only: no host port mapping, so Redis is never exposed publicly.
+    command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
-  minio:
-    image: minio/minio:latest
-    ports:
-      - "9000:9000"
-      - "9001:9001"
+  api:
+    build:
+      context: .
+      dockerfile: backend/cadence/Dockerfile
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      # Development profile by default. Set CADENCE_ENV=production plus real
+      # secrets in .env before deploying anywhere; the app then refuses to
+      # boot with insecure defaults (SQLite, wildcard CORS, no Redis).
+      CADENCE_ENV: ${CADENCE_ENV:-development}
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-cadence}:${POSTGRES_PASSWORD:-cadence_dev_only}@db:5432/${POSTGRES_DB:-cadence}
+      REDIS_URL: redis://redis:6379/0
+      # Same-origin via the nginx /api/ proxy — no wildcard CORS needed.
+      CORS_ORIGINS: ${CADENCE_CORS_ORIGINS:-http://localhost:3000}
+      STORAGE_DIR: /data/storage
+      RATE_LIMIT_FAIL_CLOSED: "true"
+      # Clinical AI stays honestly "unavailable" unless you point these at a
+      # real, trusted endpoint you operate (see .env.example).
+      MEDGEMMA_ENABLED: ${MEDGEMMA_ENABLED:-false}
+      MEDGEMMA_ENDPOINT: ${MEDGEMMA_ENDPOINT:-}
+      MEDGEMMA_API_TOKEN: ${MEDGEMMA_API_TOKEN:-}
     volumes:
-      - minio_data:/data
-    command: server /data --console-address ":9001"
-
-  # Backend Services
-  api-gateway:
-    build: ./backend/api-gateway
-    ports:
-      - "8000:8000"
-    environment:
-      - DATABASE_URL=${DATABASE_URL_DOCKER}
-      - REDIS_URL=${REDIS_URL_DOCKER}
-      - MINIO_URL=${MINIO_URL_DOCKER}
-      - MINIO_ACCESS_KEY=${MINIO_ACCESS_KEY}
-      - MINIO_SECRET_KEY=${MINIO_SECRET_KEY}
+      - api_storage:/data
     depends_on:
-      - postgres
-      - redis
-      - minio
-    volumes:
-      - ./backend/api-gateway:/app
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=2).status==200 else 1)"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
 
-  patient-service:
-    build: ./backend/patient-service
-    ports:
-      - "8001:8000"
-    environment:
-      - DATABASE_URL=${DATABASE_URL_DOCKER}
-      - REDIS_URL=${REDIS_URL_DOCKER}
-    depends_on:
-      - postgres
-      - redis
-
-  triage-service:
-    build: ./backend/triage-service
-    ports:
-      - "8002:8000"
-    environment:
-      - DATABASE_URL=${DATABASE_URL_DOCKER}
-      - REDIS_URL=${REDIS_URL_DOCKER}
-      - AI_SERVICE_URL=${AI_SERVICE_URL}
-    depends_on:
-      - postgres
-      - redis
-
-  imaging-service:
-    build: ./backend/imaging-service
-    ports:
-      - "8003:8000"
-    environment:
-      - DATABASE_URL=${DATABASE_URL_DOCKER}
-      - MINIO_URL=${MINIO_URL_DOCKER}
-      - MINIO_ACCESS_KEY=${MINIO_ACCESS_KEY}
-      - MINIO_SECRET_KEY=${MINIO_SECRET_KEY}
-      - AI_SERVICE_URL=${AI_SERVICE_URL}
-    depends_on:
-      - postgres
-      - minio
-
-  clinical-service:
-    build: ./backend/clinical-service
-    ports:
-      - "8004:8000"
-    environment:
-      - DATABASE_URL=${DATABASE_URL_DOCKER}
-      - REDIS_URL=${REDIS_URL_DOCKER}
-      - AI_SERVICE_URL=${AI_SERVICE_URL}
-    depends_on:
-      - postgres
-      - redis
-
-  ai-service:
-    build: ./backend/ai-service
-    ports:
-      - "8005:8000"
-    environment:
-      - MODEL_CACHE_DIR=${MODEL_CACHE_DIR}
-      - HUGGINGFACE_TOKEN=${HUGGINGFACE_TOKEN}
-    volumes:
-      - ./models:/app/models
-
-  # Frontend
   frontend:
-    build: ./frontend
+    build:
+      context: ./frontend
+      args:
+        # Build-time only; VITE_ vars are inlined into the bundle and contain
+        # no secrets. "/api" keeps the SPA same-origin behind nginx.
+        VITE_API_URL: /api
     ports:
-      - "3000:3000"
-    environment:
-      - REACT_APP_API_URL=${REACT_APP_API_URL}
-    volumes:
-      - ./frontend:/app
-      - /app/node_modules
+      - "3000:80"
+    depends_on:
+      api:
+        condition: service_healthy
 
 volumes:
   postgres_data:
   redis_data:
-  minio_data: 
+  api_storage:

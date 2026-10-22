@@ -121,6 +121,20 @@ medical_records/
 *.dcm
 *.dicom
 
+# Cadence runtime artifacts (uploaded medical images, local dev DB)
+storage/
+backend/storage/
+
+# Local browser E2E test evidence (screenshots)
+screenshots/
+
+# Playwright artifacts (E2E scratch DB/storage, reports, traces)
+.e2e/
+.shots/
+.shots_verify/
+test-results/
+playwright-report/
+
 # System Diagrams directory
 System Diagrams/
 

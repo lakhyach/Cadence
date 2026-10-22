@@ -1,0 +1,21 @@
+<svg width="168" height="48" viewBox="0 0 168 48" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Cadence">
+  <defs>
+    <linearGradient id="sheen" x1="24" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="pulse" x1="8" y1="24" x2="40" y2="24" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4FE3C1"/>
+      <stop offset="0.55" stop-color="#3CC7E8"/>
+      <stop offset="1" stop-color="#8A98FF"/>
+    </linearGradient>
+  </defs>
+  <!-- Cadence mark on a graphite tile for dark backgrounds -->
+  <rect width="48" height="48" rx="13" fill="#161F2A" stroke="#4FE3C1" stroke-opacity="0.28"/>
+  <rect width="48" height="48" rx="13" fill="url(#sheen)"/>
+  <path d="M8 25H16L19.5 15.5L24 33L27.5 25H40" stroke="url(#pulse)" stroke-opacity="0.28" stroke-width="6.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M8 25H16L19.5 15.5L24 33L27.5 25H40" stroke="url(#pulse)" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="40" cy="25" r="2.7" fill="#4FE3C1"/>
+  <!-- Wordmark (light) -->
+  <text x="62" y="31" font-family="'Space Grotesk', 'Segoe UI', system-ui, sans-serif" font-size="22" font-weight="600" letter-spacing="-0.4" fill="#EAF2F1">Cadence</text>
+</svg>
