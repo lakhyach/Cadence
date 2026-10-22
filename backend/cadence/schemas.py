@@ -190,3 +190,5 @@ class HealthOut(BaseModel):
     ai_provider: str
     database: str
     rate_limiter: str = "memory"
+    version: str = "0"
+    commit: str = "dev"

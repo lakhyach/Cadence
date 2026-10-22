@@ -155,4 +155,12 @@ pytorch_model.bin
 
 # Backup files
 *.bak
-*.backup 
+*.backup
+
+# Database dumps / backup run artifacts — MUST NEVER be committed (may contain
+# patient-like records) and connection helpers must never hold a live URL.
+db-backups/
+*.dump
+*.pgpass
+**/connection_url.txt
+**/run_dump.ps1

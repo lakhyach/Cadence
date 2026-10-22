@@ -9,6 +9,7 @@ Run:  uvicorn backend.cadence.main:app --reload --port 8000
 from __future__ import annotations
 
 import json
+import os
 import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -84,7 +85,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Cadence Health — Clinical API",
-    version="1.0.0",
+    version="1.0.1",
     description="Clinical intake, triage prioritisation and imaging workspace.",
     lifespan=lifespan,
     # Global CSRF/origin guard. require_csrf returns immediately for safe
@@ -208,6 +209,8 @@ def health(db: Session = Depends(get_db)):
         ai_provider=ai_provider.provider_status(),
         database="connected" if db_ok else "unavailable",
         rate_limiter=ratelimit.backend_name(),
+        version=app.version,
+        commit=os.getenv("RENDER_GIT_COMMIT", "dev"),
     )
 
 

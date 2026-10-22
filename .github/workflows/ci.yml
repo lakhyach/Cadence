@@ -149,3 +149,26 @@ jobs:
           CI: "true"
           PY_BIN: python
         run: npm run test:e2e
+
+  # Render's own "On Commit" trigger is not receiving push events for this repo
+  # (GitHub App webhook issue — see README "Deployment workflow"). As a
+  # dependable substitute, trigger the service's Deploy Hook from CI after the
+  # backend tests pass. The hook URL is stored only as the Actions secret
+  # RENDER_DEPLOY_HOOK and is never printed. If the secret is unset (e.g., on a
+  # fork) the job is a no-op so CI stays green.
+  deploy-render:
+    name: Deploy backend to Render (deploy hook)
+    needs: backend
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+    steps:
+      - name: Trigger Render deploy
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK" ]; then
+            echo "RENDER_DEPLOY_HOOK not configured — skipping Render auto-deploy."
+            exit 0
+          fi
+          # POST the hook; print only the HTTP status, never the URL or body.
+          curl -fsS -X POST "$RENDER_DEPLOY_HOOK" -o /dev/null -w 'render_deploy_status=%{http_code}\n'
