@@ -11,7 +11,7 @@
 | Health probe | <https://cadence-api-bi9a.onrender.com/health> | reports `env=production` · `database=connected` · `rate_limiter=redis` |
 
 The SPA is wired to the live API (`VITE_API_URL` baked into the production
-build), against a persistent Render PostgreSQL, Render Redis and a private
+build), against a **Supabase (PostgreSQL)** database, Render Redis and a private
 Cloudflare R2 imaging bucket. See [Deployment](#deployment-production-topology)
 for the verified topology and the free-tier operating caveats.
 
@@ -350,39 +350,55 @@ take a `pg_dump` snapshot first and exercise the migration against a copy.
 
 ### Database backup & migration runbook
 
-**Why this matters.** The live PostgreSQL instance is on Render's **free** tier:
-it **expires 30 days after creation** (this instance: **2026-11-21**) and is
-**deleted** if not upgraded, and the free tier has **no automated backups**. The
-only continuity mechanism today is a manual `pg_dump`. A repeatable
-export → restore → verify procedure (PostgreSQL 18, matching the production
-version) was **built and tested end-to-end against a disposable Docker database
-seeded with synthetic data**: the custom-format dump restored with exit 0, and
-the copy matched the source exactly on **all 8 table row counts, foreign-key
-count (11), index count (23) and the Alembic version**; the app's ORM then
-loaded users, profiles, consultations and images from the restored copy
-successfully. The `create_all` → `alembic stamp head` → `upgrade head` baseline
-was likewise reproduced (an un-stamped `create_all` DB fails `upgrade head` on a
-duplicate enum type; `stamp head` fixes it). **A real production dump was
-subsequently taken and verified.** Render's database inbound-IP restriction is
-`0.0.0.0/0` (open), so `pg_dump` can reach the External Database URL from
-anywhere; the credential was fed to `pg_dump` through a **clipboard→environment
-variable that is never printed**, keeping the URL/password out of shell history,
-logs, chat and git. Result: a **36,307-byte** custom-format dump of the live
-database, restored into a disposable PostgreSQL 18 and confirmed to match on
-**all 8 table row counts, 11 foreign keys, 22 indexes, 4 enum types**, with
-**`alembic_version` ABSENT** (the live DB is `create_all`-built), and the app ORM
-successfully loading users/profiles/consultations/images from the restored copy.
-The dump lives only in the **git-ignored `db-backups/`** — move it to encrypted
-off-site storage; it contains the live (synthetic demo) records and is *not* a
-substitute for automated backups.
+**Why this matters.** The system of record has been **migrated from Render's
+free PostgreSQL (which expires 30 days after creation, on 2026-11-21, with no
+automated backups) to a dedicated Supabase project** (`cadence-health`,
+`us-west-1`, PostgreSQL 17). The migration followed the export → restore →
+verify → cutover procedure below and is **complete and live**: the Render
+`DATABASE_URL` now points at Supabase, `/health` reports `database=connected`,
+and the app writes to Supabase (verified by fresh registrations, consultations,
+the bootstrapped admin, and image records appearing there). The **original
+Render database was left intact and unchanged** as the rollback path.
+
+The export/restore mechanics were first **built and tested end-to-end against a
+disposable Docker database seeded with synthetic data** (custom-format dump
+restored with exit 0; the copy matched the source on all table row counts, the
+11 foreign keys, indexes and enum types; the `create_all` → `alembic stamp head`
+→ `upgrade head` baseline reproduced). The real Render dump (36,307 bytes) was
+restored into Supabase with full parity and `alembic_version` confirmed ABSENT
+(the live DB is `create_all`-built).
+
+**Verified backup, encrypted, off-repo.** A current dump of the live Supabase
+database (schema + data) plus the verified migration baseline are bundled,
+**client-side encrypted (AES-256-CBC, PBKDF2 200k iters)** with `openssl`, and
+stored in a **private Cloudflare R2 bucket `cadence-backups`** (public access
+disabled; reachable only via account-scoped credentials). The round-trip was
+proven: download from R2 → SHA-256 matches the uploaded artifact → decrypt →
+extract → every inner file matches its `MANIFEST.sha256`. The decryption
+passphrase lives **only** in the git-ignored `db-backups/backup_passphrase.txt`
+— move it to a password manager and delete the file. This manual snapshot is a
+continuity aid, **not** a substitute for automated backups (Supabase free has
+none).
 
 **Export (read-only, safe):**
 
 ```bash
-# Get the External Database URL from Render → cadence-db → Connect (needs SSL).
-export SRC="postgresql://user:PASSWORD@host.d.render.com:5432/cadence?sslmode=require"
+# Supabase: use the project's Database connection string (Settings → Database →
+# Connection string, Pooled connection, port 5432/6543, sslmode=require). Feed it
+# through an env var / file so the password never lands in shell history or chat.
+export SRC="postgresql://postgres.<ref>:PASSWORD@aws-0-<region>.pooler.supabase.com:5432/postgres?sslmode=require"
 pg_dump "$SRC" -Fc -f cadence-$(date +%Y%m%d).dump      # custom format (restorable + filterable)
 pg_dump "$SRC"  >  cadence-$(date +%Y%m%d).sql          # plain SQL (human-auditable copy)
+# (Or with the Supabase CLI, which pins a version-matched pg_dump in Docker:
+#   supabase db dump --db-url "$SRC" -f schema.sql
+#   supabase db dump --db-url "$SRC" --data-only --use-copy -f data.sql)
+
+# Encrypt the snapshot bundle and store it in the private R2 backup bucket:
+tar -czf cadence-backup.tar.gz cadence-*.dump cadence-*.sql MANIFEST.sha256
+openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -md sha256 \
+  -in cadence-backup.tar.gz -out cadence-backup.tar.gz.enc -pass file:./backup_passphrase.txt
+wrangler r2 object put "cadence-backups/cadence-backup.tar.gz.enc" \
+  --file cadence-backup.tar.gz.enc --content-type application/octet-stream --remote
 # Store the dump OFF-repo and encrypted. NEVER commit dumps, connection strings,
 # credentials or patient-like records to git.
 ```
@@ -426,16 +442,19 @@ pricing before committing — no resources were created):
 
 | Provider | Free tier | Persists / expiry | Backups | Entry paid | Migration note |
 | --- | --- | --- | --- | --- | --- |
-| **Render Postgres** (current) | 1 GB, **expires 30 days**, no backups | Paid = no expiry | Paid instances: daily + PITR | from ~$6/mo | None if you just upgrade in place |
+| **Supabase** (current) | 500 MB, 2 projects | **Pauses after 7 days idle** (data frozen, manual wake) | none on free; daily+7-day PITR on Pro | $25/mo | `pg_dump`/restore; direct 5432 or `6543` pooler |
+| **Render Postgres** (retired — rollback copy) | 1 GB, **expired 2026-11-21**, no backups | kept intact as rollback until Supabase is confirmed | none on free | from ~$6/mo | original source of the migration dump |
 | **Neon** (serverless) | 0.5 GB + 100 CU-h/mo, no card | Persists; scales to zero (cold start on first hit) | Time-travel / PITR | usage $0.106/CU-h | `pg_dump`/restore; needs `sslmode=require`; use the pooled endpoint |
-| **Supabase** | 500 MB, 2 projects | **Pauses after 7 days idle** (data frozen, manual wake) | none on free; daily+7-day PITR on Pro | $25/mo | `pg_dump`/restore; direct 5432 or `6543` pooler |
 | **Prisma Postgres** | 1.01 GB, 200k ops, 50 DBs | Persists | daily on paid | $10/mo | Standard PG client works |
 | **Aiven** | small free cluster | Persists | automatic included | ~$19/mo | Standard PG; region choice |
 
-For a **live public demo that must not idle-sleep**, Supabase's free pause is a
-poor fit; Neon's scale-to-zero adds only a sub-second cold start. The lowest-risk
-recommendations are (a) upgrade Render to a paid instance, or (b) migrate to Neon
-using the runbook above.
+**Decision taken:** Supabase was chosen for the free 500 MB persistent store and
+managed Postgres tooling. Its one real caveat is the **7-day idle pause** — the
+data is frozen (not lost) and wakes on a manual "Restore project" from the
+dashboard. For a demo that must never idle-sleep, either keep the project warm
+with periodic traffic, or upgrade to Supabase Pro (~$25/mo, removes the pause and
+adds daily backups + 7-day PITR), or move to Neon (sub-second cold start). All
+are **paid and need your authorization**; nothing was purchased.
 
 ## Deployment (production topology)
 
@@ -446,7 +465,7 @@ independently:
 | --- | --- | --- |
 | Frontend (Vite SPA) | **Vercel** | `frontend/vercel.json` sets build/preview output (`build/`), SPA rewrites and security headers. Live: <https://cadence-health-orcin.vercel.app> |
 | API (FastAPI) | **Render** (Docker, free instance) | `backend/cadence/Dockerfile`; long-lived uvicorn process. Live: <https://cadence-api-bi9a.onrender.com> |
-| PostgreSQL | **Render** managed | system of record |
+| PostgreSQL | **Supabase** (managed, free tier) | system of record; migrated from Render Postgres via the runbook below, old instance kept intact |
 | Redis | **Render** Key Value (Valkey) | shared rate limiting across workers |
 | Object storage | **Cloudflare R2** (private bucket) | durable medical imaging (`STORAGE_BACKEND=s3`) |
 
@@ -500,11 +519,14 @@ imaging:
    (`Base.metadata.create_all`). Use a paid instance (or run `alembic upgrade
    head` against the external DB URL) whenever you roll out schema revisions to
    a database that already holds data.
-2. **Postgres + Redis — Render.** Attach a Render *PostgreSQL* and *Key Value*
-   instance in the same project/region so they share the private network; point
-   `DATABASE_URL` at the **internal** `postgresql://…` URL and `REDIS_URL` at the
-   **internal** `redis://…` URL (credentials injected only through the secure env
-   UI — never committed).
+2. **Postgres — Supabase; Redis — Render.** The database is a dedicated
+   **Supabase** project (external to Render); point `DATABASE_URL` at its
+   **pooled** connection string with `?sslmode=require` (the pooler tolerates the
+   free-tier connection limits; the direct 5432 endpoint is fine for a single
+   API instance). Attach a Render **Key Value** (Valkey) instance and point
+   `REDIS_URL` at its **internal** `redis://…` URL. Credentials are injected only
+   through the secure env UI — never committed. (Because Postgres is now external,
+   it is reached over TLS from Render rather than via Render's private network.)
 3. **Object storage — Cloudflare R2** (free, S3-compatible). Create a bucket +
    an S3 access key; set `STORAGE_BACKEND=s3`, `S3_ENDPOINT_URL` to
    `https://<account-id>.r2.cloudflarestorage.com`, `S3_REGION=auto`, the
@@ -513,11 +535,14 @@ imaging:
    For a hardening-strict public production, keep `ALLOW_STAFF_SELF_REGISTRATION=false`
    and provision staff through the authenticated paths — bootstrap the first admin
    with `ADMIN_BOOTSTRAP_TOKEN` + `POST /auth/bootstrap-admin`, then create
-   clinicians via `POST /admin/users` (see *Staff provisioning* above). This
-   deployment temporarily leaves self-registration `true` **only** so the
-   multi-role demo (physician/nurse/specialist queues and review flows) stays
-   explorable self-service until that path is run against the live database; use
-   it for any real deployment. Use synthetic data only.
+   clinicians via `POST /admin/users` (see *Staff provisioning* above). **This is
+   the current production state:** `ALLOW_STAFF_SELF_REGISTRATION` is unset (so
+   it defaults to `false` — staff/admin self-sign-up returns `403`, patient
+   self-sign-up still works for the demo), the first admin was created via the
+   one-time `ADMIN_BOOTSTRAP_TOKEN` bootstrap against the live Supabase database,
+   and the token has since been **removed** (the route is back to `404` and is
+   self-disarming anyway). Further clinicians/nurses are provisioned through
+   `POST /admin/users`. Use synthetic data only.
 5. **Reconnect the frontend:** `vercel env add VITE_API_URL production` set to
    the verified `https://…` API origin, then redeploy.
 
@@ -567,50 +592,52 @@ self-identifies the SHA it is running — the check used to confirm each auto-de
 > CSRF header is rejected `403`; consultation creation persists and returns a
 > transparent priority; a second patient fetching another patient's consultation
 > is rejected `403` (object-level isolation); and a malformed image upload is
-> rejected `400` (never a `500`). **Object storage is currently NOT working in
-> production:** an authenticated image upload returns `500` because the R2
-> `PutObject` call fails with `Unauthorized` (see the open issue below). The
-> durable store→retrieve round-trip has **not** been re-verified against live R2;
-> image object-level isolation remains covered only by the local and browser-E2E
-> suites, not a live production upload. A `429` from the Redis sliding-window
-> limiter was also confirmed under an auth burst.
+> rejected `400` (never a `500`). **Object storage now works in production:** an
+> authenticated image upload returns `201` and the stored bytes are retrieved
+> back from live R2 with `200` (`content-type: image/png`), a full
+> store→retrieve round-trip verified against the running deployment. The earlier
+> `Unauthorized` failure was traced to a **wrong `S3_ACCESS_KEY_ID`/
+> `S3_SECRET_ACCESS_KEY` value in Render** (a stale token whose secret did not
+> match the bucket-scoped `cadence-live` token) — not app logic; correcting the
+> credentials and redeploying fixed it (see the resolved note below). A `429`
+> from the Redis sliding-window limiter was also confirmed under an auth burst.
 >
 > **Free-tier operating caveats (honest).** This runs on Render's **free**
 > instance, so: it **spins down on inactivity** (first request after idle can
-> take ~50s to wake); the **free PostgreSQL expires ~30 days** after creation
-> unless upgraded; the **free Key Value (Redis) is 25 MB with no persistence**
+> take ~50s to wake); the **free Key Value (Redis) is 25 MB with no persistence**
 > (fine for ephemeral rate-limit windows); and **Pre-Deploy commands are
 > paid-only**, which is why greenfield schema comes from `create_all` at boot.
-> For anything beyond a demonstration, move to paid Render Postgres (backups +
-> no expiry), a persistent Redis, and a paid API instance, and set
-> `ALLOW_STAFF_SELF_REGISTRATION=false`. See *Database backup & migration runbook*
-> above for the tested export/restore and cutover procedure before the 2026-11-21
-> expiry.
+> The database is now on **Supabase free**, which **pauses after 7 days idle**
+> (data frozen, manual wake) and has **no automated backups** — the encrypted
+> manual snapshot in R2 is the continuity aid. `ALLOW_STAFF_SELF_REGISTRATION` is
+> already effectively `false` in production. For anything beyond a demonstration,
+> move to a paid API instance, a persistent Redis, and a paid Postgres tier
+> (Supabase Pro / Neon) that removes the pause and adds automated backups. See
+> *Database backup & migration runbook* above for the tested procedure.
 >
-> **OPEN ISSUE — R2 `PutObject` returns `Unauthorized` (needs your Cloudflare
-> action).** The live reliability smoke test found that production image uploads
-> fail at the storage write: the traceback is
+> **RESOLVED — R2 `PutObject` `Unauthorized` (imaging now live).** Production
+> image uploads previously failed with
 > `botocore.exceptions.ClientError: An error occurred (Unauthorized) when calling
-> the PutObject operation`. `STORAGE_BACKEND=s3` is set (the app boots and builds
-> the boto3 client), so this is a **credential/permission problem in Cloudflare
-> R2, not an application bug** — and it means image upload/retrieve is **not**
-> verified working on the live deployment. Remediation (all in Cloudflare/Render;
-> no secret is ever pasted into chat):
+> the PutObject operation`. Diagnosis: `STORAGE_BACKEND=s3` and the R2 endpoint,
+> bucket, region (`auto`) and prefix were all correct, and the bucket-scoped
+> token had the right **Object Read & Write** permission — the actual fault was a
+> **stale/incorrect `S3_ACCESS_KEY_ID` + `S3_SECRET_ACCESS_KEY` value stored in
+> Render** that did not correspond to a token valid on the `cadence-imaging`
+> bucket. Fix (no secret ever pasted into chat): mint a fresh bucket-scoped token
+> scoped to `cadence-imaging`, prove it works locally with `boto3`
+> put/get/delete, set `S3_ACCESS_KEY_ID`/`S3_SECRET_ACCESS_KEY` through Render's
+> secure env (via the Environment API), and redeploy. The live smoke test now
+> returns **`201` on upload and `200` on retrieve** (`image/png`), proving the
+> durable store→retrieve round-trip against real R2.
 >
-> 1. Cloudflare dashboard → **R2 → Object Storage** → confirm the bucket named in
->    `S3_BUCKET` exists and you are on the account whose id is in
->    `S3_ENDPOINT_URL` (`https://<account-id>.r2.cloudflarestorage.com`).
-> 2. **R2 → Manage R2 API Tokens** → the token used must have **Object Read &
->    Write** (not just Read, and not "Admin Read Only") on that bucket; the
->    `Access Key ID`/`Secret Access Key` shown when you created it must be the
->    exact pair in Render. If unsure, **create a fresh token**, and update
->    `S3_ACCESS_KEY_ID` + `S3_SECRET_ACCESS_KEY` in Render → cadence-api →
->    Environment (secret values only via the secure UI).
-> 3. Common causes of `Unauthorized`: a revoked/rotated token, a token scoped to
->    the wrong bucket, `S3_REGION` not `auto`, or a leading/`/`-mismatched
->    `S3_PREFIX`. `S3_BUCKET` must be the bare bucket name (no account id/path).
-> 4. After the env change, **redeploy** and re-run the smoke upload/retrieve to
->    confirm `201` + `200` before calling imaging done.
+> Checklist that pinned it down (kept for future incidents): confirm the bucket
+> exists on the account id in `S3_ENDPOINT_URL`; the token has **Object Read &
+> Write** on that exact bucket (not Read-only, not another bucket, not Admin Read
+> Only); `S3_REGION=auto`; `S3_BUCKET` is the bare name; `S3_PREFIX` has no
+> leading `/`; and the stored key/secret are the **exact pair shown once at token
+> creation** (R2 secrets are not retrievable afterward, so a lost value means
+> mint a new token). After any env change, **redeploy** and re-run the
+> upload/retrieve smoke to confirm `201` + `200`.
 >
 > The imaging bucket retains **Public Access disabled** (objects are served only
 > through the authenticated endpoint). No R2 secret is present in the repository,
@@ -687,33 +714,38 @@ Cadence deliberately does **not** claim model accuracy, benchmarks, or
 
 ### Outstanding production risks (require your authorization/action)
 
-These are **not** code defects — each needs a decision or a secret entered by
-you through a secure UI, so none was performed autonomously:
+Status after the final production pass (all completed against the live stack, no
+paid resources purchased):
 
-- **Database expiry decision — deadline 2026-11-21.** The live PostgreSQL is on
-  Render's **free** tier and is **deleted 30 days after creation** unless acted
-  on; today the only continuity mechanism is the verified manual `pg_dump` in
-  *Database backup & migration runbook*. Smallest decision: **authorize the
-  in-place upgrade of the existing Render DB to the ~$6/mo instance** (no
-  migration, connection string unchanged, adds automated daily backups + PITR),
-  **or** authorize the free **Neon** migration via the tested runbook. Nothing
-  was purchased or provisioned. Keep the original DB until any replacement is
-  restored and re-verified.
-- **Imaging (`PutObject`) is broken in production.** Live uploads return `500`
-  because R2 rejects the write with `Unauthorized` — a Cloudflare credential /
-  bucket-permission issue, not app logic (see the **OPEN ISSUE** above for the
-  exact remediation steps). Image upload/retrieve is therefore **not** verified
-  on the live deployment until the token is fixed and a `201`+`200` round-trip
-  is re-run.
-- **Initial admin bootstrap must be run by you.** The `ADMIN_BOOTSTRAP_TOKEN`
-  mechanism is deployed but **inert** (prod `POST /auth/bootstrap-admin` returns
-  `404 — Bootstrap provisioning is disabled`), and its safeguards are verified
-  (disabled with no token, rejects wrong tokens, creates at most one admin,
-  self-disarms, no privilege escalation). Staff self-registration is intentionally
-  left **`true`** so the multi-role demo works; only disable it
-  (`ALLOW_STAFF_SELF_REGISTRATION=false`) **after** you set the token in Render's
-  secure env UI and complete the one-time bootstrap. **Never paste the token into
-  chat, logs, or source.** The full secure procedure is in *Staff provisioning*.
+- ✅ **Database migrated to Supabase — done & live.** The system of record moved
+  from Render free Postgres to a dedicated **Supabase** project via the tested
+  runbook; `DATABASE_URL` updated, redeployed, and verified (the app reads/writes
+  Supabase; `/health` = `connected`). The **original Render DB is left intact**
+  as the rollback path — retire it only once you are satisfied. *Remaining
+  decision:* Supabase free **pauses after 7 days idle** and has **no automated
+  backups**; authorize **Supabase Pro (~$25/mo)** to remove the pause and add
+  daily backups + PITR if this becomes more than a demo.
+- ✅ **Imaging (`PutObject`) fixed — done & verified.** The `Unauthorized` fault
+  was a wrong R2 key/secret stored in Render; corrected and redeployed. Live
+  upload now returns `201` and retrieve `200` from real R2.
+- ✅ **Initial admin bootstrapped — done.** The first admin was created through
+  the one-time `ADMIN_BOOTSTRAP_TOKEN` possession gate against the live database
+  (safeguards re-verified: rejects missing/wrong token, one-time, self-disarms,
+  no anonymous escalation). The token was then **removed** from Render, so
+  `POST /auth/bootstrap-admin` is back to `404`. Staff self-registration is
+  **off** (`403` for physician/nurse/admin; patient sign-up still works for the
+  demo). Additional clinicians are provisioned via `POST /admin/users`.
+
+Actions still requiring **you** (secrets/decisions only you should hold):
+
+- **Rotate the initial admin password now.** The credential was delivered out of
+  band (see the handoff note in the git-ignored `db-backups/`); sign in, change
+  it, then delete those local files.
+- **Move the backup passphrase** (`db-backups/backup_passphrase.txt`) into a
+  password manager and delete the file.
+- **Revoke the short-lived Render API key** used for this fix and delete the two
+  orphaned R2 tokens (`cadence-render-upload`, `cadence-render-prod`) — see the
+  credential-hygiene note in the handoff.
 
 ## Attribution
 

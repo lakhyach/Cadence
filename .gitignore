@@ -164,3 +164,15 @@ db-backups/
 *.pgpass
 **/connection_url.txt
 **/run_dump.ps1
+
+# Wrangler local state/cache (may contain account tokens + R2 artifacts)
+.wrangler/
+
+# Encrypted backup bundles + one-time secret handoff files (never commit)
+*.tar.gz.enc
+*passphrase*.txt
+*_akid.txt
+*_secret.txt
+*_password.txt
+*_bootstrap_token.txt
+render_key.txt
