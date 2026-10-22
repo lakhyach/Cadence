@@ -362,10 +362,19 @@ count (11), index count (23) and the Alembic version**; the app's ORM then
 loaded users, profiles, consultations and images from the restored copy
 successfully. The `create_all` → `alembic stamp head` → `upgrade head` baseline
 was likewise reproduced (an un-stamped `create_all` DB fails `upgrade head` on a
-duplicate enum type; `stamp head` fixes it). **A production dump was not taken
-in this session** — it requires routing the External Database URL (with its
-password) through a command, which we avoid to protect the credential; run the
-verified commands below yourself.
+duplicate enum type; `stamp head` fixes it). **A real production dump was
+subsequently taken and verified.** Render's database inbound-IP restriction is
+`0.0.0.0/0` (open), so `pg_dump` can reach the External Database URL from
+anywhere; the credential was fed to `pg_dump` through a **clipboard→environment
+variable that is never printed**, keeping the URL/password out of shell history,
+logs, chat and git. Result: a **36,307-byte** custom-format dump of the live
+database, restored into a disposable PostgreSQL 18 and confirmed to match on
+**all 8 table row counts, 11 foreign keys, 22 indexes, 4 enum types**, with
+**`alembic_version` ABSENT** (the live DB is `create_all`-built), and the app ORM
+successfully loading users/profiles/consultations/images from the restored copy.
+The dump lives only in the **git-ignored `db-backups/`** — move it to encrypted
+off-site storage; it contains the live (synthetic demo) records and is *not* a
+substitute for automated backups.
 
 **Export (read-only, safe):**
 
@@ -378,17 +387,20 @@ pg_dump "$SRC"  >  cadence-$(date +%Y%m%d).sql          # plain SQL (human-audit
 # credentials or patient-like records to git.
 ```
 
-**Restore & verify into a target database (do NOT point production at it yet):**
+**Restore & verify into a target database (do NOT point production at it yet).**
+The real dump's `ALTER DEFAULT PRIVILEGES … TO <owner>` references the source
+role, so a fresh target must have that role present **before** `pg_restore`, and
+the original GRANTs should be dropped (`--exit-on-error` surfaced this):
 
 ```bash
-export DST="postgresql://user:PASSWORD@newhost:5432/cadence?sslmode=require"
-createdb "$DST"                                   # or create the DB in the dashboard
-pg_restore -d "$DST" --no-owner --exit-on-error cadence-YYYYMMDD.dump
-# Verify schema + data parity between source and target:
+# Owner appears in the dump TOC (pg_restore -l dump.dump | head); e.g. cadence_db_uji5_user
+psql "$DST" -c "CREATE ROLE <owner>;"                       # required for the ALTER DEFAULT PRIVILEGES
+pg_restore -d "$DST" --no-owner --no-privileges --exit-on-error cadence-YYYYMMDD.dump
 psql "$DST" -c "SELECT count(*) FROM users;"                       # compare to source
-psql "$DST" -c "SELECT version_num FROM alembic_version;"          # must equal source head
-psql "$DST" -c "SELECT count(*) FROM information_schema.table_constraints WHERE constraint_type='FOREIGN KEY';"
+psql "$DST" -c "SELECT to_regclass('public.alembic_version');"     # ABSENT for a create_all-built prod
+psql "$DST" -c "SELECT count(*) FROM information_schema.table_constraints WHERE constraint_type='FOREIGN KEY' AND table_schema='public';"
 psql "$DST" -c "SELECT count(*) FROM pg_indexes WHERE schemaname='public';"
+psql "$DST" -c "SELECT count(*) FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace WHERE n.nspname='public' AND t.typtype='e';"  # enum types (lowercase 'e')
 ```
 
 **Cutover (only after the target is restored and verified):**
@@ -509,6 +521,41 @@ imaging:
 5. **Reconnect the frontend:** `vercel env add VITE_API_URL production` set to
    the verified `https://…` API origin, then redeploy.
 
+### Continuous deployment
+
+**Frontend → Vercel** works out of the box: `cadence-health` is a GitHub-connected
+Vercel project on `main`, so every push auto-deploys (each SHA's `Vercel` commit
+status goes green).
+
+**Backend → Render required a fix.** The service's Auto-Deploy is set to
+**On Commit**, yet the deployment **Events** log showed **every** deploy as
+*"Manually triggered by you via Dashboard"* with **zero** GitHub-triggered
+entries — even though branch, Root Directory and path filters were all correct.
+Diagnosis: Render's **GitHub App webhook is not delivering push events** for
+`lakhyach/Cadence` (a GitHub-integration problem, not a service setting; the
+frontend deploys fine because Vercel uses a *different* App installation).
+Re-installing the Render GitHub App needs repo-admin consent, so the supported,
+least-risk substitute now wired in is Render's **Deploy Hook**, triggered from CI:
+
+- `.github/workflows/ci.yml` has a `deploy-render` job (`needs: backend`,
+  `if: push && branch == main`) that POSTs the service Deploy Hook after the
+  backend tests pass; Render then builds and deploys the pushed commit.
+- The hook URL is stored **only** as the GitHub Actions **secret**
+  `RENDER_DEPLOY_HOOK`, referenced by name and never printed (the step logs only
+  the HTTP status). If the secret is missing (a fork, or after rotating the hook)
+  the job no-ops so CI stays green and you fall back to Manual Deploy.
+- Recreate/rotate: Render → cadence-api → Settings → Deploy → **Deploy Hook** →
+  Copy, then `gh secret set RENDER_DEPLOY_HOOK` (feed it from the clipboard, not
+  chat). Rotating the hook on Render requires updating that secret.
+
+**Verified end-to-end:** pushing `f50429c` ran CI → `deploy-render` returned
+`render_deploy_status=200` → Render Events showed **"Triggered via Deploy Hook"**
+(the first non-manual deploy) → live `/health` reported that exact commit.
+
+**Deployment observability:** `/health` now returns `version` and `commit`
+(`commit` is Render's injected `RENDER_GIT_COMMIT`), so the live API
+self-identifies the SHA it is running — the check used to confirm each auto-deploy.
+
 > **Status — deployed and verified live.** The full application is publicly
 > hosted and was exercised end-to-end against the real, running services (not a
 > local stack): the frontend on Vercel talks to the FastAPI backend on Render
@@ -518,11 +565,15 @@ imaging:
 > sent and accepted by the browser, with `access-control-allow-origin` echoing
 > the Vercel origin and `vary: Origin`); a state-changing request without the
 > CSRF header is rejected `403`; consultation creation persists and returns a
-> transparent priority; an authenticated image upload is written to the private
-> R2 bucket and read back through the access-controlled endpoint; a second
-> patient fetching that image's metadata/bytes is rejected `403` (object-level
-> isolation); and an auth burst trips the Redis sliding-window limiter with
-> `429`.
+> transparent priority; a second patient fetching another patient's consultation
+> is rejected `403` (object-level isolation); and a malformed image upload is
+> rejected `400` (never a `500`). **Object storage is currently NOT working in
+> production:** an authenticated image upload returns `500` because the R2
+> `PutObject` call fails with `Unauthorized` (see the open issue below). The
+> durable store→retrieve round-trip has **not** been re-verified against live R2;
+> image object-level isolation remains covered only by the local and browser-E2E
+> suites, not a live production upload. A `429` from the Redis sliding-window
+> limiter was also confirmed under an auth burst.
 >
 > **Free-tier operating caveats (honest).** This runs on Render's **free**
 > instance, so: it **spins down on inactivity** (first request after idle can
@@ -536,12 +587,34 @@ imaging:
 > above for the tested export/restore and cutover procedure before the 2026-11-21
 > expiry.
 >
-> **R2 credential scoping note (resolved).** The imaging token is now scoped to
-> **Object Read & Write on the single `cadence-imaging` bucket** — the original
-> all-buckets token was revoked after the rotated credentials were verified
-> against a live upload + retrieve round-trip. The bucket has **Public Access
-> disabled** (objects are never served publicly). No R2 secret is present in the
-> repository, the frontend bundle, or these docs.
+> **OPEN ISSUE — R2 `PutObject` returns `Unauthorized` (needs your Cloudflare
+> action).** The live reliability smoke test found that production image uploads
+> fail at the storage write: the traceback is
+> `botocore.exceptions.ClientError: An error occurred (Unauthorized) when calling
+> the PutObject operation`. `STORAGE_BACKEND=s3` is set (the app boots and builds
+> the boto3 client), so this is a **credential/permission problem in Cloudflare
+> R2, not an application bug** — and it means image upload/retrieve is **not**
+> verified working on the live deployment. Remediation (all in Cloudflare/Render;
+> no secret is ever pasted into chat):
+>
+> 1. Cloudflare dashboard → **R2 → Object Storage** → confirm the bucket named in
+>    `S3_BUCKET` exists and you are on the account whose id is in
+>    `S3_ENDPOINT_URL` (`https://<account-id>.r2.cloudflarestorage.com`).
+> 2. **R2 → Manage R2 API Tokens** → the token used must have **Object Read &
+>    Write** (not just Read, and not "Admin Read Only") on that bucket; the
+>    `Access Key ID`/`Secret Access Key` shown when you created it must be the
+>    exact pair in Render. If unsure, **create a fresh token**, and update
+>    `S3_ACCESS_KEY_ID` + `S3_SECRET_ACCESS_KEY` in Render → cadence-api →
+>    Environment (secret values only via the secure UI).
+> 3. Common causes of `Unauthorized`: a revoked/rotated token, a token scoped to
+>    the wrong bucket, `S3_REGION` not `auto`, or a leading/`/`-mismatched
+>    `S3_PREFIX`. `S3_BUCKET` must be the bare bucket name (no account id/path).
+> 4. After the env change, **redeploy** and re-run the smoke upload/retrieve to
+>    confirm `201` + `200` before calling imaging done.
+>
+> The imaging bucket retains **Public Access disabled** (objects are served only
+> through the authenticated endpoint). No R2 secret is present in the repository,
+> the frontend bundle, or these docs.
 
 
 ## Security model
@@ -611,6 +684,36 @@ Cadence deliberately does **not** claim model accuracy, benchmarks, or
 - The audit trail is query-only and admin-scoped; there is no export pipeline.
 - Triage scoring is a fixed heuristic table — transparent by design, not a
   medical model, and not calibrated to any specific clinical protocol.
+
+### Outstanding production risks (require your authorization/action)
+
+These are **not** code defects — each needs a decision or a secret entered by
+you through a secure UI, so none was performed autonomously:
+
+- **Database expiry decision — deadline 2026-11-21.** The live PostgreSQL is on
+  Render's **free** tier and is **deleted 30 days after creation** unless acted
+  on; today the only continuity mechanism is the verified manual `pg_dump` in
+  *Database backup & migration runbook*. Smallest decision: **authorize the
+  in-place upgrade of the existing Render DB to the ~$6/mo instance** (no
+  migration, connection string unchanged, adds automated daily backups + PITR),
+  **or** authorize the free **Neon** migration via the tested runbook. Nothing
+  was purchased or provisioned. Keep the original DB until any replacement is
+  restored and re-verified.
+- **Imaging (`PutObject`) is broken in production.** Live uploads return `500`
+  because R2 rejects the write with `Unauthorized` — a Cloudflare credential /
+  bucket-permission issue, not app logic (see the **OPEN ISSUE** above for the
+  exact remediation steps). Image upload/retrieve is therefore **not** verified
+  on the live deployment until the token is fixed and a `201`+`200` round-trip
+  is re-run.
+- **Initial admin bootstrap must be run by you.** The `ADMIN_BOOTSTRAP_TOKEN`
+  mechanism is deployed but **inert** (prod `POST /auth/bootstrap-admin` returns
+  `404 — Bootstrap provisioning is disabled`), and its safeguards are verified
+  (disabled with no token, rejects wrong tokens, creates at most one admin,
+  self-disarms, no privilege escalation). Staff self-registration is intentionally
+  left **`true`** so the multi-role demo works; only disable it
+  (`ALLOW_STAFF_SELF_REGISTRATION=false`) **after** you set the token in Render's
+  secure env UI and complete the one-time bootstrap. **Never paste the token into
+  chat, logs, or source.** The full secure procedure is in *Staff provisioning*.
 
 ## Attribution
 
