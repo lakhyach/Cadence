@@ -5,7 +5,7 @@ const AuthContext = createContext(null);
 
 const PROVIDER_ROLES = new Set(['physician', 'nurse', 'specialist', 'admin']);
 
-// Migration cleanup: earlier builds persisted a JWT (MedFlow) or branding-era
+// Migration cleanup: earlier builds persisted a JWT or branding-era
 // keys in localStorage. Sessions are now server-managed HttpOnly cookies only,
 // so we sweep any legacy values once at boot. Safe to run every boot.
 function purgeLegacyStorage() {

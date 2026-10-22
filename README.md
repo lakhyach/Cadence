@@ -9,11 +9,11 @@ is packaged and ready but requires a persistent host + database you provision).
 
 **A clinical coordination workspace for intake, triage prioritisation, imaging, and care-team review — with an honest line between software and medicine.**
 
-Cadence is an original redesign and rebuild of the open-source
-[MedFlow-V1](https://github.com/Assem-ElQersh/MedFlow-V1) project (MIT-licensed;
-original work by Assem El Qersh). The product identity, front end, and back end
-have been rebuilt from the ground up; the upstream license and attribution are
-preserved in the [LICENSE](LICENSE) file.
+Cadence is an original redesign and rebuild of an open-source, MIT-licensed
+clinical-workflow project. The product identity, front end, and back end were
+rebuilt from the ground up; the upstream license and full attribution are
+preserved in the [LICENSE](LICENSE) file and the [Attribution](#attribution)
+section below.
 
 > **Honesty note on AI.** Cadence does **not** fabricate clinical model output.
 > The imaging layer ships with an *integration boundary*: it returns real results
@@ -315,13 +315,46 @@ Because the SPA and API sit on **different origins** in this topology, the API
 must be configured with `CORS_ORIGINS=https://cadence-health-orcin.vercel.app`,
 `COOKIE_SAMESITE=none` and `COOKIE_SECURE=true` so credentialed session/CSRF
 cookies flow cross-site over HTTPS. Point `VITE_API_URL` at the deployed API
-origin.
+origin. (With `SameSite=None`, confirm the cookie survives the browser's
+third-party-cookie handling for your two hosts; a shared custom parent domain on
+both is the belt-and-braces alternative.)
 
-> **Honest status.** The frontend is deployed and verified live. The backend is
-> fully packaged and CI-verified, but is **not** hosted here: a public
-> deployment needs a persistent container host and managed Postgres/Redis/object
-> storage, which require an account/billing I cannot provision autonomously. The
-> commands above are the complete, ready-to-run path once you have those.
+**Managed-host recipe (no Docker host of your own).** The simplest path is one
+provider for the API + Postgres + Redis and a free S3-compatible bucket for
+imaging:
+
+1. **API — Render (Docker).** New *Web Service* from this repo, Docker runtime,
+   Dockerfile `backend/cadence/Dockerfile`, root build context, port `8000`,
+   health-check path `/health`. Set the Pre-Deploy command
+   `python -m alembic upgrade head` (the image now ships `alembic.ini`, so
+   migrations run inside the container).
+2. **Postgres + Redis — Render.** Attach a Render *PostgreSQL* and *Key Value*
+   instance to the same service; point `DATABASE_URL` (with
+   `postgresql+psycopg2://…`) and `REDIS_URL` at their **internal** URLs.
+3. **Object storage — Cloudflare R2** (free, S3-compatible). Create a bucket +
+   an S3 access key; set `STORAGE_BACKEND=s3`, `S3_ENDPOINT_URL` to
+   `https://<account-id>.r2.cloudflarestorage.com`, `S3_REGION=auto`, the
+   bucket/key/secret/prefix. A blank `S3_ENDPOINT_URL` targets real AWS S3.
+4. **Secrets only through the provider's secure env UI.** Never commit `.env`.
+   Keep `ALLOW_STAFF_SELF_REGISTRATION=false` in public production and provision
+   demo clinicians out-of-band; use synthetic data only.
+5. **Reconnect the frontend:** `vercel env add VITE_API_URL production` set to
+   the verified `https://…` API origin, then redeploy.
+
+> **Honest status (verified).** The frontend is live. The backend is *not yet
+> publicly hosted* — a public deployment needs a provider account I could not
+> authenticate to autonomously (no `fly`/`render`/… CLI, no usable provider
+> session; the only cloud tokens available here lack compute+Redis or are the
+> owner's separate paid account). Everything up to the public hostname is
+> verified: the image builds, `python -m alembic upgrade head` migrates a real
+> PostgreSQL, the API boots under `CADENCE_ENV=production` (the fail-fast config
+> gate passes), `/health` reports `database=connected` / `rate_limiter=redis`,
+> a synthetic register→login→`/auth/me` session round-trip succeeds over the
+> real stack, anonymous access to a protected route is rejected, Redis
+> sliding-window keys are written, and imaging uses the S3 backend. The single
+> action that unblocks the public URL is authorizing a container host + managed
+> Postgres/Redis (see step list above).
+
 
 ## Security model
 

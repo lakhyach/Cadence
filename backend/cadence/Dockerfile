@@ -13,6 +13,10 @@ COPY backend/cadence/requirements.txt /app/backend/cadence/requirements.txt
 RUN pip install --no-cache-dir -r /app/backend/cadence/requirements.txt
 
 COPY backend /app/backend
+# Alembic config + migrations must be present so the deploy step
+#   docker compose ... exec api alembic upgrade head
+# runs inside this image (script_location is relative to /app).
+COPY alembic.ini /app/alembic.ini
 
 # Non-root runtime user; SQLite/dev DB and medical image storage live on a volume.
 RUN useradd --create-home --uid 10001 cadence \
