@@ -284,6 +284,24 @@ alembic upgrade head
 The initial revision is in `backend/cadence/migrations/versions/`; the
 round-trip (upgrade → downgrade → upgrade) is verified against SQLite.
 
+**Baselining a `create_all`-bootstrapped database (important).** On a greenfield
+database the app creates tables at startup via `init_db()` (`Base.metadata.create_all`),
+which does **not** write the `alembic_version` table. If you later run
+`alembic upgrade head` against that database it will try to re-apply the initial
+revision and fail on existing tables. Baseline it once — mark the current schema
+as already at `head` without re-running any DDL — before rolling out new
+revisions:
+
+```bash
+# One-time: record that a create_all-built DB already matches the current head.
+alembic stamp head
+# From then on, apply only new revisions:
+alembic upgrade head
+```
+
+Never run `alembic downgrade` or any destructive migration against production;
+take a `pg_dump` snapshot first and exercise the migration against a copy.
+
 ## Deployment (production topology)
 
 Cadence is designed as a **static frontend** plus a **stateful API**, deployed
