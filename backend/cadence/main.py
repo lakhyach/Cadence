@@ -85,7 +85,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Cadence Health — Clinical API",
-    version="1.0.1",
+    version="1.0.2",
     description="Clinical intake, triage prioritisation and imaging workspace.",
     lifespan=lifespan,
     # Global CSRF/origin guard. require_csrf returns immediately for safe

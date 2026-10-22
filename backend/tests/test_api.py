@@ -168,6 +168,25 @@ def test_image_upload_validation_rejects_non_image(patient):
     assert res.status_code == 400
 
 
+def _broken_png_bytes() -> bytes:
+    # Valid PNG signature + IHDR, but an IDAT chunk with a deliberately wrong
+    # CRC. PIL raises SyntaxError("broken PNG file") during verify(); before the
+    # _validate fix this escaped the handler as a 500. It must now be a 400.
+    return bytes.fromhex(
+        "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+        "0000000a49444154789c630000f000f12d0c4f4c0000000049454e44ae426082"
+    )
+
+
+def test_image_upload_malformed_png_returns_400_not_500(patient):
+    res = patient.post(
+        "/images",
+        files={"file": ("broken.png", _broken_png_bytes(), "image/png")},
+        data={"image_type": "xray"},
+    )
+    assert res.status_code == 400, res.text
+
+
 def test_image_upload_stores_and_reports_ai_unavailable(patient):
     res = patient.post(
         "/images",

@@ -71,7 +71,10 @@ def _validate(content: bytes, content_type: str, original_filename: str) -> tupl
         # verify() consumes the file object; reopen to read the format.
         with Image.open(io.BytesIO(content)) as img:
             media_type = _FORMAT_TYPES.get(img.format)
-    except (UnidentifiedImageError, OSError) as exc:
+    except (UnidentifiedImageError, OSError, SyntaxError, ValueError, Image.DecompressionBombError) as exc:
+        # PIL signals malformed/truncated images through several non-IOException
+        # types (notably SyntaxError for a bad PNG chunk). Normalise all of them
+        # to InvalidImage so the API returns 400 rather than leaking a 500.
         raise InvalidImage("File is not a valid image.") from exc
     if media_type is None:
         raise InvalidImage("Unsupported image format.")
@@ -158,7 +161,7 @@ def _sniff(content: bytes) -> str | None:
     try:
         with Image.open(io.BytesIO(content)) as img:
             return img.format
-    except (UnidentifiedImageError, OSError):
+    except (UnidentifiedImageError, OSError, SyntaxError, ValueError):
         return None
 
 
