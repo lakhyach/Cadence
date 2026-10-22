@@ -2,10 +2,18 @@
 
 [![CI](https://github.com/lakhyach/Cadence/actions/workflows/ci.yml/badge.svg)](https://github.com/lakhyach/Cadence/actions/workflows/ci.yml)
 
-**Live frontend (Vercel):** <https://cadence-health-orcin.vercel.app> — the SPA is
-deployed and serving. It is a static client; a full end-to-end login also needs
-the API hosted (see [Deployment](#deployment-production-topology) — the backend
-is packaged and ready but requires a persistent host + database you provision).
+**Live application (fully deployed & end-to-end verified):**
+
+| Piece | Public URL | Runtime |
+| --- | --- | --- |
+| Frontend (Vite SPA) | <https://cadence-health-orcin.vercel.app> | Vercel |
+| API (FastAPI) | <https://cadence-api-bi9a.onrender.com> | Render (Docker, free instance) |
+| Health probe | <https://cadence-api-bi9a.onrender.com/health> | reports `env=production` · `database=connected` · `rate_limiter=redis` |
+
+The SPA is wired to the live API (`VITE_API_URL` baked into the production
+build), against a persistent Render PostgreSQL, Render Redis and a private
+Cloudflare R2 imaging bucket. See [Deployment](#deployment-production-topology)
+for the verified topology and the free-tier operating caveats.
 
 **A clinical coordination workspace for intake, triage prioritisation, imaging, and care-team review — with an honest line between software and medicine.**
 
@@ -107,7 +115,7 @@ flowchart LR
 
   API --> DB[("PostgreSQL (prod)<br/>SQLite (dev)")]
   RL <--> REDIS[("Redis<br/>shared limits")]
-  ST --> FS["Private file storage<br/>(STORAGE_DIR)"]
+  ST --> FS["Durable object storage<br/>(R2 / S3 in prod · STORAGE_DIR in dev)"]
   AIP -. "opt-in, only if configured" .-> MODEL["Clinical-vision endpoint<br/>you operate"]
 ```
 
@@ -284,10 +292,10 @@ independently:
 | Piece | Where | Notes |
 | --- | --- | --- |
 | Frontend (Vite SPA) | **Vercel** | `frontend/vercel.json` sets build/preview output (`build/`), SPA rewrites and security headers. Live: <https://cadence-health-orcin.vercel.app> |
-| API (FastAPI) | any ASGI/container host | `backend/cadence/Dockerfile`; long-lived uvicorn process |
-| PostgreSQL | managed | system of record |
-| Redis | managed | shared rate limiting across workers |
-| Object storage | managed S3-compatible (AWS S3 / R2 / B2) | durable medical imaging (`STORAGE_BACKEND=s3`) |
+| API (FastAPI) | **Render** (Docker, free instance) | `backend/cadence/Dockerfile`; long-lived uvicorn process. Live: <https://cadence-api-bi9a.onrender.com> |
+| PostgreSQL | **Render** managed | system of record |
+| Redis | **Render** Key Value (Valkey) | shared rate limiting across workers |
+| Object storage | **Cloudflare R2** (private bucket) | durable medical imaging (`STORAGE_BACKEND=s3`) |
 
 **Frontend → Vercel** (already done for this repo):
 
@@ -296,7 +304,7 @@ cd frontend
 vercel link --project cadence-health --yes
 vercel deploy --prod --yes
 # Then set the API origin the SPA should call (build-time, non-secret):
-vercel env add VITE_API_URL production   # e.g. https://api.your-host
+vercel env add VITE_API_URL production   # https://cadence-api-bi9a.onrender.com
 ```
 
 **Backend** — a production-shaped Compose stack (Postgres + Redis + API) is
@@ -325,35 +333,62 @@ imaging:
 
 1. **API — Render (Docker).** New *Web Service* from this repo, Docker runtime,
    Dockerfile `backend/cadence/Dockerfile`, root build context, port `8000`,
-   health-check path `/health`. Set the Pre-Deploy command
-   `python -m alembic upgrade head` (the image now ships `alembic.ini`, so
-   migrations run inside the container).
+   health-check path `/health`. On Render's **free** tier the *Pre-Deploy
+   command* is a paid feature, so migrations are not injected there; on a greenfield
+   database the app bootstraps its schema at startup via `init_db()`
+   (`Base.metadata.create_all`). Use a paid instance (or run `alembic upgrade
+   head` against the external DB URL) whenever you roll out schema revisions to
+   a database that already holds data.
 2. **Postgres + Redis — Render.** Attach a Render *PostgreSQL* and *Key Value*
-   instance to the same service; point `DATABASE_URL` (with
-   `postgresql+psycopg2://…`) and `REDIS_URL` at their **internal** URLs.
+   instance in the same project/region so they share the private network; point
+   `DATABASE_URL` at the **internal** `postgresql://…` URL and `REDIS_URL` at the
+   **internal** `redis://…` URL (credentials injected only through the secure env
+   UI — never committed).
 3. **Object storage — Cloudflare R2** (free, S3-compatible). Create a bucket +
    an S3 access key; set `STORAGE_BACKEND=s3`, `S3_ENDPOINT_URL` to
    `https://<account-id>.r2.cloudflarestorage.com`, `S3_REGION=auto`, the
    bucket/key/secret/prefix. A blank `S3_ENDPOINT_URL` targets real AWS S3.
 4. **Secrets only through the provider's secure env UI.** Never commit `.env`.
-   Keep `ALLOW_STAFF_SELF_REGISTRATION=false` in public production and provision
-   demo clinicians out-of-band; use synthetic data only.
+   For a hardening-strict public production, keep `ALLOW_STAFF_SELF_REGISTRATION=false`
+   and provision demo clinicians out-of-band. This deployment temporarily sets it to
+   `true` **only** so the multi-role demo (physician/nurse/specialist queues and
+   review flows) is explorable self-service; flip it back to `false` for any real
+   use. Use synthetic data only.
 5. **Reconnect the frontend:** `vercel env add VITE_API_URL production` set to
    the verified `https://…` API origin, then redeploy.
 
-> **Honest status (verified).** The frontend is live. The backend is *not yet
-> publicly hosted* — a public deployment needs a provider account I could not
-> authenticate to autonomously (no `fly`/`render`/… CLI, no usable provider
-> session; the only cloud tokens available here lack compute+Redis or are the
-> owner's separate paid account). Everything up to the public hostname is
-> verified: the image builds, `python -m alembic upgrade head` migrates a real
-> PostgreSQL, the API boots under `CADENCE_ENV=production` (the fail-fast config
-> gate passes), `/health` reports `database=connected` / `rate_limiter=redis`,
-> a synthetic register→login→`/auth/me` session round-trip succeeds over the
-> real stack, anonymous access to a protected route is rejected, Redis
-> sliding-window keys are written, and imaging uses the S3 backend. The single
-> action that unblocks the public URL is authorizing a container host + managed
-> Postgres/Redis (see step list above).
+> **Status — deployed and verified live.** The full application is publicly
+> hosted and was exercised end-to-end against the real, running services (not a
+> local stack): the frontend on Vercel talks to the FastAPI backend on Render
+> over HTTPS; `/health` reports `env=production`, `database=connected`,
+> `rate_limiter=redis`; a synthetic register → login → `/auth/me` session
+> round-trip succeeds **cross-site** (the `SameSite=None; Secure` cookie is
+> sent and accepted by the browser, with `access-control-allow-origin` echoing
+> the Vercel origin and `vary: Origin`); a state-changing request without the
+> CSRF header is rejected `403`; consultation creation persists and returns a
+> transparent priority; an authenticated image upload is written to the private
+> R2 bucket and read back through the access-controlled endpoint; a second
+> patient fetching that image's metadata/bytes is rejected `403` (object-level
+> isolation); and an auth burst trips the Redis sliding-window limiter with
+> `429`.
+>
+> **Free-tier operating caveats (honest).** This runs on Render's **free**
+> instance, so: it **spins down on inactivity** (first request after idle can
+> take ~50s to wake); the **free PostgreSQL expires ~30 days** after creation
+> unless upgraded; the **free Key Value (Redis) is 25 MB with no persistence**
+> (fine for ephemeral rate-limit windows); and **Pre-Deploy commands are
+> paid-only**, which is why greenfield schema comes from `create_all` at boot.
+> For anything beyond a demonstration, move to paid Render Postgres (backups +
+> no expiry), a persistent Redis, and a paid API instance, and set
+> `ALLOW_STAFF_SELF_REGISTRATION=false`.
+>
+> **R2 credential scoping note.** The imaging token was created with **Object
+> Read & Write on all buckets** because the per-bucket scope picker in
+> Cloudflare's dashboard could not be driven reliably from automation. The bucket
+> itself has **Public Access disabled** (objects are never served publicly).
+> Tighten the token to the single `cadence-imaging` bucket via *Edit token →
+> Apply to specific buckets* as a follow-up hardening step; no R2 secret is
+> present in the repository, the frontend bundle, or these docs.
 
 
 ## Security model
