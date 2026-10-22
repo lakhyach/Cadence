@@ -65,6 +65,15 @@ class Settings:
     allow_staff_self_registration: bool = field(
         default_factory=lambda: os.getenv("ALLOW_STAFF_SELF_REGISTRATION", "false").lower() == "true"
     )
+    # One-time, possession-gated bootstrap secret for creating the FIRST admin
+    # when staff self-registration is off and no administrator exists yet.
+    # Empty (default) disables the bootstrap route entirely. After the initial
+    # admin is created the route self-disarms (it refuses once any admin exists)
+    # and the operator should unset this secret. This is a controlled
+    # administrative process, NOT an unauthenticated admin-creation endpoint.
+    admin_bootstrap_token: str = field(
+        default_factory=lambda: os.getenv("ADMIN_BOOTSTRAP_TOKEN", "")
+    )
 
     # File storage for medical images
     storage_dir: str = field(default_factory=lambda: os.getenv("STORAGE_DIR", "./storage"))

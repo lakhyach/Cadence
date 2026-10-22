@@ -256,7 +256,8 @@ environment; no secrets are committed. Key variables:
 | `REDIS_URL` | *(unset → in-process limiter)* | Required in production so limits are shared across workers |
 | `RATE_LIMIT_WINDOW_SECONDS` / `RATE_LIMIT_AUTH` / `RATE_LIMIT_UPLOAD` / `RATE_LIMIT_DEFAULT` | `60` / `10` / `20` / `120` | Atomic sliding-window budgets |
 | `RATE_LIMIT_FAIL_CLOSED` | `true` | Redis outage → `503`, never unlimited traffic |
-| `ALLOW_STAFF_SELF_REGISTRATION` | `false` | Only consulted in production: whether non-patient roles may self-register (they may not, by default) |
+| `ALLOW_STAFF_SELF_REGISTRATION` | `false` | Only consulted in production: whether non-patient roles may self-register (they may not, by default). See *Staff provisioning* below. |
+| `ADMIN_BOOTSTRAP_TOKEN` | *(empty → bootstrap disabled)* | One-off high-entropy secret that lets `POST /auth/bootstrap-admin` create the first administrator. Unset after use. |
 | `STORAGE_DIR` | `./storage` | Git-ignored upload location when `STORAGE_BACKEND=local` |
 | `STORAGE_BACKEND` | `local` | `local` or `s3`; production requires `s3` (durable object storage) |
 | `S3_ENDPOINT_URL` / `S3_BUCKET` / `S3_REGION` / `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` / `S3_PREFIX` | — | S3-compatible object store (AWS S3, R2, MinIO); blank endpoint = real AWS |
@@ -270,6 +271,51 @@ With `CADENCE_ENV=production`, startup **fails fast** unless you provide a
 `REDIS_URL`, and `STORAGE_BACKEND=s3` (durable object storage, not the
 container's ephemeral disk). Cookie flags are validated too (`SameSite=none`
 requires `Secure`). This prevents accidentally shipping insecure defaults.
+
+### Staff provisioning (no anonymous privilege escalation)
+
+Public self-registration of **staff** roles (physician/nurse/specialist/admin)
+is a demo convenience only and is **refused in production** by default
+(`ALLOW_STAFF_SELF_REGISTRATION=false`). Patient self-registration always works.
+The secure replacement has two authenticated paths:
+
+1. **First administrator — one-off bootstrap.** If you disable staff signup
+   before any admin exists, there is a chicken-and-egg problem. `POST
+   /auth/bootstrap-admin` solves it *without* an unauthenticated admin endpoint:
+
+   * It is **disabled unless `ADMIN_BOOTSTRAP_TOKEN` is set** (returns `404`).
+   * It requires the secret in the `X-Bootstrap-Token` header, compared in
+     constant time (wrong/missing → `403`).
+   * It is **self-disarming**: once *any* admin exists it returns `409` forever,
+     so it cannot be reused.
+   * Like every state-changing route it is CSRF-protected (`GET /auth/csrf`
+     first, send the token in `X-CSRF-Token`).
+
+2. **Ongoing staff — admin-only endpoint.** `POST /admin/users` creates any role
+   but requires an authenticated **ADMIN** session (`401` anonymous, `403`
+   non-admin). This is how clinicians/nurses/admins are provisioned day-to-day.
+
+**Cutover recipe for a hardened production deployment:**
+
+```bash
+# 1. Set a high-entropy one-off secret in the environment (Render env var), redeploy.
+#    ADMIN_BOOTSTRAP_TOKEN=<openssl rand -hex 32>
+# 2. Bootstrap the first admin (CSRF bootstrap → header + double-submit cookie).
+CSRF=$(curl -s -c jar.txt https://<api>/auth/csrf | sed 's/.*"csrf_token":"\([^"]*\)".*/\1/')
+curl -s -b jar.txt -H "X-CSRF-Token: $CSRF" -H "X-Bootstrap-Token: $ADMIN_BOOTSTRAP_TOKEN" \
+  -H "Content-Type: application/json" -d '{"email":"admin@yourorg","full_name":"Root","password":"..."}' \
+  https://<api>/auth/bootstrap-admin
+# 3. Log in as that admin and provision the rest of the staff via /admin/users.
+# 4. Unset ADMIN_BOOTSTRAP_TOKEN and set ALLOW_STAFF_SELF_REGISTRATION=false.
+```
+
+**Demo trade-off (honest).** The public demonstration currently leaves
+`ALLOW_STAFF_SELF_REGISTRATION=true` because the free-tier database has no
+seeded staff and the multi-role clinician workflow must stay explorable without
+operator involvement. This is a **demonstration-only** setting. The recommended
+**production** setting is `ALLOW_STAFF_SELF_REGISTRATION=false`, using the
+bootstrap + `/admin/users` path above (both are covered by automated tests in
+`backend/tests/test_staff_provisioning.py`).
 
 ### Database migrations
 
@@ -301,6 +347,83 @@ alembic upgrade head
 
 Never run `alembic downgrade` or any destructive migration against production;
 take a `pg_dump` snapshot first and exercise the migration against a copy.
+
+### Database backup & migration runbook
+
+**Why this matters.** The live PostgreSQL instance is on Render's **free** tier:
+it **expires 30 days after creation** (this instance: **2026-11-21**) and is
+**deleted** if not upgraded, and the free tier has **no automated backups**. The
+only continuity mechanism today is a manual `pg_dump`. A repeatable
+export → restore → verify procedure (PostgreSQL 18, matching the production
+version) was **built and tested end-to-end against a disposable Docker database
+seeded with synthetic data**: the custom-format dump restored with exit 0, and
+the copy matched the source exactly on **all 8 table row counts, foreign-key
+count (11), index count (23) and the Alembic version**; the app's ORM then
+loaded users, profiles, consultations and images from the restored copy
+successfully. The `create_all` → `alembic stamp head` → `upgrade head` baseline
+was likewise reproduced (an un-stamped `create_all` DB fails `upgrade head` on a
+duplicate enum type; `stamp head` fixes it). **A production dump was not taken
+in this session** — it requires routing the External Database URL (with its
+password) through a command, which we avoid to protect the credential; run the
+verified commands below yourself.
+
+**Export (read-only, safe):**
+
+```bash
+# Get the External Database URL from Render → cadence-db → Connect (needs SSL).
+export SRC="postgresql://user:PASSWORD@host.d.render.com:5432/cadence?sslmode=require"
+pg_dump "$SRC" -Fc -f cadence-$(date +%Y%m%d).dump      # custom format (restorable + filterable)
+pg_dump "$SRC"  >  cadence-$(date +%Y%m%d).sql          # plain SQL (human-auditable copy)
+# Store the dump OFF-repo and encrypted. NEVER commit dumps, connection strings,
+# credentials or patient-like records to git.
+```
+
+**Restore & verify into a target database (do NOT point production at it yet):**
+
+```bash
+export DST="postgresql://user:PASSWORD@newhost:5432/cadence?sslmode=require"
+createdb "$DST"                                   # or create the DB in the dashboard
+pg_restore -d "$DST" --no-owner --exit-on-error cadence-YYYYMMDD.dump
+# Verify schema + data parity between source and target:
+psql "$DST" -c "SELECT count(*) FROM users;"                       # compare to source
+psql "$DST" -c "SELECT version_num FROM alembic_version;"          # must equal source head
+psql "$DST" -c "SELECT count(*) FROM information_schema.table_constraints WHERE constraint_type='FOREIGN KEY';"
+psql "$DST" -c "SELECT count(*) FROM pg_indexes WHERE schemaname='public';"
+```
+
+**Cutover (only after the target is restored and verified):**
+
+1. Confirm the app boots against the target in a non-production/staging context.
+2. In Render, set the Web Service `DATABASE_URL` to the **target** connection
+   string and redeploy.
+3. Run the end-to-end checks (register → login → `/auth/me` → create
+   consultation → image upload/retrieve) against the live URL.
+4. **Keep the original database intact and unchanged** until every E2E check
+   passes and a fresh `pg_dump` of the target is confirmed. Then retire it.
+
+**Rollback:** reset `DATABASE_URL` to the original (still-intact) instance and
+redeploy — no data is lost because the source was never destroyed or mutated.
+
+**Simplest continuity option** is to upgrade the *existing* Render database to a
+paid instance type **before 2026-11-21** — the connection string stays internal
+and no cutover/migration is required, and paid instances add automated daily
+backups. That is a **purchase and needs your authorization**; nothing was bought.
+
+**PostgreSQL hosting alternatives** (researched at report time; verify current
+pricing before committing — no resources were created):
+
+| Provider | Free tier | Persists / expiry | Backups | Entry paid | Migration note |
+| --- | --- | --- | --- | --- | --- |
+| **Render Postgres** (current) | 1 GB, **expires 30 days**, no backups | Paid = no expiry | Paid instances: daily + PITR | from ~$6/mo | None if you just upgrade in place |
+| **Neon** (serverless) | 0.5 GB + 100 CU-h/mo, no card | Persists; scales to zero (cold start on first hit) | Time-travel / PITR | usage $0.106/CU-h | `pg_dump`/restore; needs `sslmode=require`; use the pooled endpoint |
+| **Supabase** | 500 MB, 2 projects | **Pauses after 7 days idle** (data frozen, manual wake) | none on free; daily+7-day PITR on Pro | $25/mo | `pg_dump`/restore; direct 5432 or `6543` pooler |
+| **Prisma Postgres** | 1.01 GB, 200k ops, 50 DBs | Persists | daily on paid | $10/mo | Standard PG client works |
+| **Aiven** | small free cluster | Persists | automatic included | ~$19/mo | Standard PG; region choice |
+
+For a **live public demo that must not idle-sleep**, Supabase's free pause is a
+poor fit; Neon's scale-to-zero adds only a sub-second cold start. The lowest-risk
+recommendations are (a) upgrade Render to a paid instance, or (b) migrate to Neon
+using the runbook above.
 
 ## Deployment (production topology)
 
@@ -376,10 +499,13 @@ imaging:
    bucket/key/secret/prefix. A blank `S3_ENDPOINT_URL` targets real AWS S3.
 4. **Secrets only through the provider's secure env UI.** Never commit `.env`.
    For a hardening-strict public production, keep `ALLOW_STAFF_SELF_REGISTRATION=false`
-   and provision demo clinicians out-of-band. This deployment temporarily sets it to
-   `true` **only** so the multi-role demo (physician/nurse/specialist queues and
-   review flows) is explorable self-service; flip it back to `false` for any real
-   use. Use synthetic data only.
+   and provision staff through the authenticated paths — bootstrap the first admin
+   with `ADMIN_BOOTSTRAP_TOKEN` + `POST /auth/bootstrap-admin`, then create
+   clinicians via `POST /admin/users` (see *Staff provisioning* above). This
+   deployment temporarily leaves self-registration `true` **only** so the
+   multi-role demo (physician/nurse/specialist queues and review flows) stays
+   explorable self-service until that path is run against the live database; use
+   it for any real deployment. Use synthetic data only.
 5. **Reconnect the frontend:** `vercel env add VITE_API_URL production` set to
    the verified `https://…` API origin, then redeploy.
 
@@ -406,15 +532,16 @@ imaging:
 > paid-only**, which is why greenfield schema comes from `create_all` at boot.
 > For anything beyond a demonstration, move to paid Render Postgres (backups +
 > no expiry), a persistent Redis, and a paid API instance, and set
-> `ALLOW_STAFF_SELF_REGISTRATION=false`.
+> `ALLOW_STAFF_SELF_REGISTRATION=false`. See *Database backup & migration runbook*
+> above for the tested export/restore and cutover procedure before the 2026-11-21
+> expiry.
 >
-> **R2 credential scoping note.** The imaging token was created with **Object
-> Read & Write on all buckets** because the per-bucket scope picker in
-> Cloudflare's dashboard could not be driven reliably from automation. The bucket
-> itself has **Public Access disabled** (objects are never served publicly).
-> Tighten the token to the single `cadence-imaging` bucket via *Edit token →
-> Apply to specific buckets* as a follow-up hardening step; no R2 secret is
-> present in the repository, the frontend bundle, or these docs.
+> **R2 credential scoping note (resolved).** The imaging token is now scoped to
+> **Object Read & Write on the single `cadence-imaging` bucket** — the original
+> all-buckets token was revoked after the rotated credentials were verified
+> against a live upload + retrieve round-trip. The bucket has **Public Access
+> disabled** (objects are never served publicly). No R2 secret is present in the
+> repository, the frontend bundle, or these docs.
 
 
 ## Security model

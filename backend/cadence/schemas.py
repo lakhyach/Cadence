@@ -59,6 +59,23 @@ class CsrfResponse(BaseModel):
     csrf_token: str
 
 
+class AdminUserCreateRequest(BaseModel):
+    """Payload for an administrator to provision a new account (any role)."""
+
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=72)
+    full_name: str = Field(min_length=1, max_length=200)
+    role: UserRole = UserRole.PATIENT
+
+
+class BootstrapAdminRequest(BaseModel):
+    """Payload for the one-time, possession-gated initial-admin bootstrap."""
+
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=72)
+    full_name: str = Field(min_length=1, max_length=200)
+
+
 # --- Patient profile ---------------------------------------------------------
 class PatientProfileIn(BaseModel):
     date_of_birth: datetime | None = None

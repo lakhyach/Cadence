@@ -9,10 +9,11 @@ Run:  uvicorn backend.cadence.main:app --reload --port 8000
 from __future__ import annotations
 
 import json
+import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import OAuth2PasswordRequestForm
@@ -36,6 +37,8 @@ from .models import (
     UserRole,
 )
 from .schemas import (
+    AdminUserCreateRequest,
+    BootstrapAdminRequest,
     ConsultationEventOut,
     ConsultationIn,
     ConsultationOut,
@@ -771,3 +774,97 @@ def admin_audit(user: RequireAdmin, db: Session = Depends(get_db), limit: int = 
             }
         )
     return output
+
+
+@app.post(
+    "/auth/bootstrap-admin",
+    response_model=UserOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_csrf)],
+)
+def bootstrap_admin(
+    payload: BootstrapAdminRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    x_bootstrap_token: str | None = Header(default=None, alias="X-Bootstrap-Token"),
+):
+    """Create the FIRST administrator via a possession-gated one-off secret.
+
+    This is the secure replacement for public staff self-registration. It is:
+      * disabled entirely unless ``ADMIN_BOOTSTRAP_TOKEN`` is configured;
+      * authenticated by the shared secret (constant-time compare), not a
+        session — so it works before any account exists;
+      * self-disarming: once ANY admin exists the route returns 409 forever.
+    It never creates staff for anonymous callers who lack the secret.
+    """
+    ratelimit.enforce(f"auth:{client_ip(request)}", settings.auth_rate_limit())
+    configured = settings.admin_bootstrap_token
+    if not configured:
+        raise HTTPException(status_code=404, detail="Bootstrap provisioning is disabled.")
+    if not x_bootstrap_token or not secrets.compare_digest(x_bootstrap_token, configured):
+        raise HTTPException(status_code=403, detail="Invalid bootstrap token.")
+    if db.query(User).filter(User.role == UserRole.ADMIN).first() is not None:
+        raise HTTPException(
+            status_code=409, detail="An administrator already exists; bootstrap is one-time."
+        )
+    if db.query(User).filter(User.email == payload.email).first():
+        raise HTTPException(status_code=400, detail="Email already registered")
+    user = User(
+        email=payload.email,
+        hashed_password=hash_password(payload.password),
+        full_name=payload.full_name,
+        role=UserRole.ADMIN,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    db.add(ProviderProfile(user_id=user.id))
+    db.commit()
+    audit.record(
+        db, user_id=user.id, action="user.bootstrap_admin", resource_type="user",
+        resource_id=user.id, details={"role": user.role.value},
+        ip_address=client_ip(request), user_agent=request.headers.get("user-agent"),
+    )
+    return user
+
+
+@app.post(
+    "/admin/users",
+    response_model=UserOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_csrf)],
+)
+def admin_create_user(
+    payload: AdminUserCreateRequest,
+    request: Request,
+    admin_user: RequireAdmin,
+    db: Session = Depends(get_db),
+):
+    """Administrator-provisioned account creation (any role).
+
+    Requires an authenticated ADMIN session, so anonymous privilege escalation
+    is impossible. This is the ongoing replacement for staff self-registration
+    once the first admin exists (see ``/auth/bootstrap-admin``).
+    """
+    if db.query(User).filter(User.email == payload.email).first():
+        raise HTTPException(status_code=400, detail="Email already registered")
+    user = User(
+        email=payload.email,
+        hashed_password=hash_password(payload.password),
+        full_name=payload.full_name,
+        role=payload.role,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    if user.role == UserRole.PATIENT:
+        db.add(PatientProfile(user_id=user.id))
+    else:
+        db.add(ProviderProfile(user_id=user.id))
+    db.commit()
+    audit.record(
+        db, user_id=admin_user.id, action="user.provisioned", resource_type="user",
+        resource_id=user.id, details={"role": user.role.value, "email": user.email},
+        ip_address=client_ip(request), user_agent=request.headers.get("user-agent"),
+    )
+    return user
