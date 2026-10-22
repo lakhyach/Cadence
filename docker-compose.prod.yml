@@ -1,6 +1,6 @@
-# Cadence — production Docker topology (Postgres + Redis + MinIO + consolidated
-# API). This is the reference deployment for any Docker-capable host (a VM,
-# ECS, Cloud Run w/ mounted storage, etc.). The frontend is deployed separately
+# Cadence — production Docker topology (Postgres + Redis + consolidated API).
+# This is the reference deployment for any Docker-capable host (a VM, ECS,
+# Cloud Run w/ external storage, etc.). The frontend is deployed separately
 # (Vercel); see frontend/vercel.json and .env.production.example.
 #
 # Bring up:
@@ -9,8 +9,15 @@
 #   docker compose -f docker-compose.prod.yml exec api alembic upgrade head
 #
 # Everything below reads secrets from .env / the environment — no committed
-# credentials, and staff self-registration stays off. Imaging is stored in the
-# MinIO bucket (swap S3_* for AWS S3 / Cloudflare R2 by editing .env only).
+# credentials, and staff self-registration stays off.
+#
+# Medical imaging is stored in durable S3-compatible object storage
+# (AWS S3 / Cloudflare R2 / Backblaze B2): set STORAGE_BACKEND=s3 and point the
+# S3_* vars at your bucket. A blank S3_ENDPOINT_URL means real AWS S3.
+#
+# NOTE: MinIO withdrew its public Docker Hub / quay images in 2025-26, so this
+# stack no longer self-hosts MinIO by default. If you run MinIO from your own
+# authenticated registry, see the optional `minio` block at the bottom.
 
 services:
   db:
@@ -40,38 +47,6 @@ services:
       retries: 10
     restart: unless-stopped
 
-  # Object storage for medical imaging. Replace with AWS S3 / R2 by pointing
-  # the api's S3_* vars at the managed service and dropping this + minio-init.
-  minio:
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID:?S3_ACCESS_KEY_ID is required}
-      MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY:?S3_SECRET_ACCESS_KEY is required}
-    volumes:
-      - minio_data:/data
-    ports:
-      - "127.0.0.1:9000:9000"   # API (localhost only — put a TLS proxy in front)
-      - "127.0.0.1:9001:9001"   # console (localhost only)
-    healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 5s
-      timeout: 3s
-      retries: 15
-    restart: unless-stopped
-
-  minio-init:
-    image: minio/mc:latest
-    depends_on:
-      minio:
-        condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      mc alias set local http://minio:9000 ${S3_ACCESS_KEY_ID} ${S3_SECRET_ACCESS_KEY} &&
-      mc mb --ignore-existing local/${S3_BUCKET:-cadence-imaging} &&
-      echo 'bucket ready'
-      "
-
   api:
     build:
       context: .
@@ -84,13 +59,13 @@ services:
       COOKIE_SAMESITE: ${COOKIE_SAMESITE:-none}
       COOKIE_SECURE: "true"
       ALLOW_STAFF_SELF_REGISTRATION: ${ALLOW_STAFF_SELF_REGISTRATION:-false}
-      # Durable object storage (the api talks to MinIO over the internal network).
+      # Durable object storage. Point these at a managed S3-compatible bucket.
       STORAGE_BACKEND: s3
-      S3_ENDPOINT_URL: http://minio:9000
-      S3_BUCKET: ${S3_BUCKET:-cadence-imaging}
+      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-}          # blank = real AWS S3
+      S3_BUCKET: ${S3_BUCKET:?S3_BUCKET is required}
       S3_REGION: ${S3_REGION:-us-east-1}
-      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID}
-      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?S3_ACCESS_KEY_ID is required}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?S3_SECRET_ACCESS_KEY is required}
       S3_PREFIX: ${S3_PREFIX:-imaging}
       RATE_LIMIT_FAIL_CLOSED: "true"
       CLINICAL_AI_ENABLED: ${CLINICAL_AI_ENABLED:-false}
@@ -101,8 +76,6 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      minio-init:
-        condition: service_completed_successfully
     ports:
       - "127.0.0.1:8000:8000"   # localhost only — terminate TLS at a reverse proxy
     healthcheck:
@@ -117,7 +90,44 @@ services:
       start_period: 20s
     restart: unless-stopped
 
+  # Optional: self-host MinIO from your OWN authenticated registry (its public
+  # images were withdrawn). When enabled, set S3_ENDPOINT_URL=http://minio:9000,
+  # S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY to the root creds below, and add
+  #   minio-init:
+  #     condition: service_completed_successfully
+  # to api.depends_on.
+  #
+  # minio:
+  #   image: registry.example.com/minio/minio:latest   # your mirror
+  #   command: server /data --console-address ":9001"
+  #   environment:
+  #     MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID}
+  #     MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY}
+  #   volumes:
+  #     - minio_data:/data
+  #   ports:
+  #     - "127.0.0.1:9000:9000"   # API (localhost only — put a TLS proxy in front)
+  #     - "127.0.0.1:9001:9001"   # console (localhost only)
+  #   healthcheck:
+  #     test: ["CMD", "mc", "ready", "local"]
+  #     interval: 5s
+  #     timeout: 3s
+  #     retries: 15
+  #   restart: unless-stopped
+  #
+  # minio-init:
+  #   image: registry.example.com/minio/mc:latest       # your mirror
+  #   depends_on:
+  #     minio:
+  #       condition: service_healthy
+  #   entrypoint: >
+  #     /bin/sh -c "
+  #     mc alias set local http://minio:9000 ${S3_ACCESS_KEY_ID} ${S3_SECRET_ACCESS_KEY} &&
+  #     mc mb --ignore-existing local/${S3_BUCKET:-cadence-imaging} &&
+  #     echo 'bucket ready'
+  #     "
+
 volumes:
   postgres_data:
   redis_data:
-  minio_data:
+  # minio_data:   # uncomment with the optional MinIO block above

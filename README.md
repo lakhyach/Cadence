@@ -219,9 +219,10 @@ npm run test:e2e
 ```
 
 CI (`.github/workflows/ci.yml`) runs all three plus a **real Redis** and a
-**real MinIO** so the rate-limit and S3 object-storage tests actually execute
-rather than skip (the workflow fails if they are skipped), an **Alembic
-migration round-trip**, and `pip-audit` / `npm audit`.
+**live S3-compatible object store** (Moto Server) so the rate-limit and S3
+object-storage tests actually execute rather than skip (the workflow fails if
+they are skipped), an **Alembic migration round-trip**, and `pip-audit` /
+`npm audit`.
 
 Regenerate the README screenshots anytime with `npm run screenshots` (boots its
 own throwaway stack on ports 8001/3001 and writes to `docs/img/`).
@@ -286,7 +287,7 @@ independently:
 | API (FastAPI) | any ASGI/container host | `backend/cadence/Dockerfile`; long-lived uvicorn process |
 | PostgreSQL | managed | system of record |
 | Redis | managed | shared rate limiting across workers |
-| Object storage | S3 / R2 / MinIO | durable medical imaging (`STORAGE_BACKEND=s3`) |
+| Object storage | managed S3-compatible (AWS S3 / R2 / B2) | durable medical imaging (`STORAGE_BACKEND=s3`) |
 
 **Frontend → Vercel** (already done for this repo):
 
@@ -298,8 +299,12 @@ vercel deploy --prod --yes
 vercel env add VITE_API_URL production   # e.g. https://api.your-host
 ```
 
-**Backend** — a production-shaped Compose stack (Postgres + Redis + MinIO + API)
-is provided. Copy `.env.production.example` → `.env`, fill in secrets, then:
+**Backend** — a production-shaped Compose stack (Postgres + Redis + API) is
+provided; object storage is expected to be a managed S3-compatible bucket that
+you point the `S3_*` variables at (the compose file documents an optional
+self-hosted MinIO, but note MinIO withdrew its public Docker Hub / quay images
+in 2025-26, so a managed S3 / R2 / B2 bucket is the default path). Copy
+`.env.production.example` → `.env`, fill in secrets, then:
 
 ```bash
 docker compose -f docker-compose.prod.yml up -d --build
