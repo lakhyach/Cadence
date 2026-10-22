@@ -27,14 +27,13 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 10
-      minio:
-        image: minio/minio:latest
+      moto:
+        # S3-compatible mock (Moto Server). Public, license-free image on Docker
+        # Hub. MinIO's public Docker Hub / quay images were withdrawn in 2025-26,
+        # so Moto is used to exercise the real boto3 code path in CI.
+        image: motoserver/moto:latest
         ports:
-          - 9000:9000
-        env:
-          MINIO_ROOT_USER: minioadmin
-          MINIO_ROOT_PASSWORD: minioadmin
-        options: server /data
+          - 5000:5000
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -56,30 +55,20 @@ jobs:
           python -m alembic upgrade head
           python -m alembic downgrade base
           python -m alembic upgrade head
-      - name: Wait for MinIO and ensure test bucket
+      - name: Wait for S3 mock (Moto) readiness
         run: |
-          python - <<'PY'
-          import time, boto3
-          from botocore.exceptions import BotoCoreError, ConnectionError
-          client = boto3.client(
-              "s3", endpoint_url="http://localhost:9000", region_name="us-east-1",
-              aws_access_key_id="minioadmin", aws_secret_access_key="minioadmin",
-          )
-          for _ in range(30):
-              try:
-                  client.create_bucket(Bucket="cadence-test")
-                  break
-              except client.exceptions.BucketAlreadyOwnedByYou:
-                  break
-              except (BotoCoreError, ConnectionError):
-                  time.sleep(2)
-          else:
-              raise SystemExit("MinIO did not become ready")
-          PY
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:5000/moto-api/ >/dev/null; then
+              echo "Moto ready"; exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Moto S3 mock did not become ready"
+          exit 1
       - name: Run test suite
         env:
           CADENCE_TEST_REDIS_URL: "redis://localhost:6379/15"
-          CADENCE_TEST_S3_ENDPOINT: "http://localhost:9000"
+          CADENCE_TEST_S3_ENDPOINT: "http://localhost:5000"
           CADENCE_TEST_S3_BUCKET: "cadence-test"
         run: python -m pytest
       - name: Redis-backed rate limiter runs (not skipped)
@@ -93,12 +82,12 @@ jobs:
           fi
       - name: S3 object-storage tests run (not skipped)
         env:
-          CADENCE_TEST_S3_ENDPOINT: "http://localhost:9000"
+          CADENCE_TEST_S3_ENDPOINT: "http://localhost:5000"
           CADENCE_TEST_S3_BUCKET: "cadence-test"
         run: |
           python -m pytest backend/tests/test_storage_s3.py -q 2>&1 | tee s3.log
           if grep -qi "skipped" s3.log; then
-            echo "::error::S3 storage tests were skipped — MinIO is required in CI."
+            echo "::error::S3 storage tests were skipped — the Moto S3 mock is required in CI."
             exit 1
           fi
 
