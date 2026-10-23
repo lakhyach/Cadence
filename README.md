@@ -451,10 +451,12 @@ pricing before committing — no resources were created):
 **Decision taken:** Supabase was chosen for the free 500 MB persistent store and
 managed Postgres tooling. Its one real caveat is the **7-day idle pause** — the
 data is frozen (not lost) and wakes on a manual "Restore project" from the
-dashboard. For a demo that must never idle-sleep, either keep the project warm
-with periodic traffic, or upgrade to Supabase Pro (~$25/mo, removes the pause and
-adds daily backups + 7-day PITR), or move to Neon (sub-second cold start). All
-are **paid and need your authorization**; nothing was purchased.
+dashboard. **Owner decision (2026-10-23): stay on Supabase** — the free-tier
+caveats (idle pause, no automated backups) are accepted for a portfolio demo,
+with the encrypted manual snapshot in R2 as the continuity aid. If this ever
+becomes more than a demo, upgrade in place to Supabase Pro (~$25/mo, removes the
+pause, adds daily backups + 7-day PITR) or move to Neon (sub-second cold start).
+Both are **paid and would need your authorization again**; nothing was purchased.
 
 ## Deployment (production topology)
 
@@ -721,10 +723,11 @@ paid resources purchased):
   from Render free Postgres to a dedicated **Supabase** project via the tested
   runbook; `DATABASE_URL` updated, redeployed, and verified (the app reads/writes
   Supabase; `/health` = `connected`). The **original Render DB is left intact**
-  as the rollback path — retire it only once you are satisfied. *Remaining
-  decision:* Supabase free **pauses after 7 days idle** and has **no automated
-  backups**; authorize **Supabase Pro (~$25/mo)** to remove the pause and add
-  daily backups + PITR if this becomes more than a demo.
+  as the rollback path — retire it only once you are satisfied. **Hosting
+  decision is now made: stay on Supabase** free tier for this demo, accepting
+  the 7-day idle pause and the absence of automated backups (the encrypted R2
+  snapshot is the continuity aid); Supabase Pro remains the upgrade path if it
+  outgrows demo status.
 - ✅ **Imaging (`PutObject`) fixed — done & verified.** The `Unauthorized` fault
   was a wrong R2 key/secret stored in Render; corrected and redeployed. Live
   upload now returns `201` and retrieve `200` from real R2.
@@ -735,17 +738,20 @@ paid resources purchased):
   `POST /auth/bootstrap-admin` is back to `404`. Staff self-registration is
   **off** (`403` for physician/nurse/admin; patient sign-up still works for the
   demo). Additional clinicians are provisioned via `POST /admin/users`.
+- ✅ **Admin password rotated — done (2026-10-23).** The bootstrap-era credential
+  is dead (logins with it return `401`); a fresh generated password replaced the
+  bcrypt hash in Supabase, all outstanding admin sessions were revoked, and the
+  new credential was verified live (`login 200 → /auth/me role=admin → logout
+  204`). The current value lives only in the git-ignored
+  `db-backups/admin_password.txt` (see `ADMIN_ACCESS.txt`). Note: the app has no
+  change-password endpoint yet, so rotation was done directly against the
+  database.
 
 Actions still requiring **you** (secrets/decisions only you should hold):
 
-- **Rotate the initial admin password now.** The credential was delivered out of
-  band (see the handoff note in the git-ignored `db-backups/`); sign in, change
-  it, then delete those local files.
-- **Move the backup passphrase** (`db-backups/backup_passphrase.txt`) into a
-  password manager and delete the file.
-- **Revoke the short-lived Render API key** used for this fix and delete the two
-  orphaned R2 tokens (`cadence-render-upload`, `cadence-render-prod`) — see the
-  credential-hygiene note in the handoff.
+- **Move the backup passphrase** (`db-backups/backup_passphrase.txt`) and the
+  rotated admin password into a password manager, then delete those local
+  `db-backups/` files.
 
 ## Attribution
 

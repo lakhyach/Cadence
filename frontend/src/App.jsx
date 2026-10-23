@@ -158,8 +158,7 @@ export default function App() {
       <LocationReset status={status} />
       {status === 'loading' ? (
         <div className="grain" style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: 'var(--bg)' }}>
-          <div className="row" style={{ gap: 12, color: 'var(--ink-muted)' }}>
-            <LogoMark size={30} />
+          <div className="row" style={{ gap: 12, color: 'var(--ink-muted)', fontFamily: 'var(--font-ui)' }}>
             <span className="spinner" />
             <span>Loading Cadence…</span>
           </div>
