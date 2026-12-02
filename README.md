@@ -2,18 +2,19 @@
 
 [![CI](https://github.com/lakhyach/Cadence/actions/workflows/ci.yml/badge.svg)](https://github.com/lakhyach/Cadence/actions/workflows/ci.yml)
 
-**Live application (fully deployed & end-to-end verified):**
+**Public test application (free tiers · synthetic data only):**
 
 | Piece | Public URL | Runtime |
 | --- | --- | --- |
 | Frontend (Vite SPA) | <https://cadence-health-orcin.vercel.app> | Vercel |
-| API (FastAPI) | <https://cadence-api-bi9a.onrender.com> | Render (Docker, free instance) |
-| Health probe | <https://cadence-api-bi9a.onrender.com/health> | reports `env=production` · `database=connected` · `rate_limiter=redis` |
+| API (FastAPI) | <https://cadence-public-test-api.onrender.com> | Render (Docker, free instance) |
+| Health probe | <https://cadence-public-test-api.onrender.com/health> | reports `status=ok` · `database=connected` · `rate_limiter=redis` |
 
-The SPA is wired to the live API (`VITE_API_URL` baked into the production
-build), against a **Supabase (PostgreSQL)** database, Render Redis and a private
-Cloudflare R2 imaging bucket. See [Deployment](#deployment-production-topology)
-for the verified topology and the free-tier operating caveats.
+The SPA is wired to the isolated API (`VITE_API_URL` baked into the production
+build), backed by Render PostgreSQL and Redis plus a private Cloudflare R2
+imaging bucket. Visitors create their own accounts; there are no shared demo
+credentials. See the [public testing guide](docs/PORTFOLIO_TESTING.md) for
+available workflows and free-tier limits.
 
 **A clinical coordination workspace for intake, triage prioritisation, imaging, and care-team review — with an honest line between software and medicine.**
 
@@ -348,7 +349,11 @@ alembic upgrade head
 Never run `alembic downgrade` or any destructive migration against production;
 take a `pg_dump` snapshot first and exercise the migration against a copy.
 
-### Database backup & migration runbook
+### Historical Supabase backup & migration runbook
+
+> This runbook documents the retired Supabase-backed deployment. It is not the
+> current public test stack; use [the public testing guide](docs/PORTFOLIO_TESTING.md)
+> for current URLs, accounts, and limitations.
 
 **Why this matters.** The system of record has been **migrated from Render's
 free PostgreSQL (which expires 30 days after creation, on 2026-11-21, with no
@@ -458,7 +463,7 @@ becomes more than a demo, upgrade in place to Supabase Pro (~$25/mo, removes the
 pause, adds daily backups + 7-day PITR) or move to Neon (sub-second cold start).
 Both are **paid and would need your authorization again**; nothing was purchased.
 
-## Deployment (production topology)
+## Current public test deployment
 
 Cadence is designed as a **static frontend** plus a **stateful API**, deployed
 independently:
@@ -466,10 +471,15 @@ independently:
 | Piece | Where | Notes |
 | --- | --- | --- |
 | Frontend (Vite SPA) | **Vercel** | `frontend/vercel.json` sets build/preview output (`build/`), SPA rewrites and security headers. Live: <https://cadence-health-orcin.vercel.app> |
-| API (FastAPI) | **Render** (Docker, free instance) | `backend/cadence/Dockerfile`; long-lived uvicorn process. Live: <https://cadence-api-bi9a.onrender.com> |
-| PostgreSQL | **Supabase** (managed, free tier) | system of record; migrated from Render Postgres via the runbook below, old instance kept intact |
+| API (FastAPI) | **Render** (Docker, free instance) | `backend/cadence/Dockerfile`; Live: <https://cadence-public-test-api.onrender.com> |
+| PostgreSQL | **Render Postgres** (free tier) | dedicated synthetic test database; expires after 30 days |
 | Redis | **Render** Key Value (Valkey) | shared rate limiting across workers |
 | Object storage | **Cloudflare R2** (private bucket) | durable medical imaging (`STORAGE_BACKEND=s3`) |
+
+The backend is deployed from `codex/free-cadence-test-stack`; the Vercel
+production frontend uses the same API origin. This environment is temporary and
+for synthetic portfolio testing only. Historical deployment notes below may
+refer to the previous Supabase-backed service.
 
 **Frontend → Vercel** (already done for this repo):
 

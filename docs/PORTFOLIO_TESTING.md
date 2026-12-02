@@ -1,58 +1,45 @@
-# Portfolio testing readiness
+# Public testing guide
 
-## Current live status
+## Try Cadence
 
-Checked on 2026-12-02:
+- App: <https://cadence-health-orcin.vercel.app>
+- API health: <https://cadence-public-test-api.onrender.com/health>
+- Source: <https://github.com/lakhyach/Cadence/tree/codex/free-cadence-test-stack>
 
-- The Vercel site responds, and its production JavaScript points to
-  `https://cadence-api-bi9a.onrender.com`.
-- The API health, CSRF, and session endpoints did not respond within 70 seconds.
-- The connected Render workspace has no Cadence web service, Postgres database,
-  or Key Value instance. The connected Supabase account has no Cadence project.
+Create your own account from the sign-in screen. The public test environment
+supports patient, physician, nurse, and specialist roles. Admin accounts cannot
+be created through public signup; administrative access remains operator-only.
+There are no shared demo credentials.
 
-The frontend can therefore render, but sign-in and all persisted product flows
-are unavailable until a Cadence API and its backing services are restored. The
-Vercel frontend now stops its boot wait after 15 seconds and offers a retry.
+Use synthetic information only. Cadence's triage is a transparent
+prioritisation aid, not a diagnosis or medical device. Clinical AI is disabled,
+so imaging analysis reports unavailable rather than inventing findings.
 
-## Restore an isolated public test stack
+## What you can try
 
-Visitors should create their own accounts and use the real product workflows
-with synthetic test information. Use a dedicated database and object-storage
-bucket for the public test instance. Do not point it at real patient data or
-reuse another application's
-database. Keep clinical AI disabled unless a real, trusted endpoint is
-deliberately configured.
+- Create a patient account, complete an intake, and review its prioritisation.
+- Create a clinician account and explore the case queue and case review.
+- Upload a synthetic imaging file to private object storage.
+- Review history and account settings.
 
-1. Create a dedicated PostgreSQL database and shared Redis instance. Configure
-   `DATABASE_URL` and `REDIS_URL`; run `alembic upgrade head` against the new
-   database.
-2. Create a dedicated S3-compatible bucket for imaging and set
-   `STORAGE_BACKEND=s3`, `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`,
-   `S3_SECRET_ACCESS_KEY`, and (for R2 or another compatible provider)
-   `S3_ENDPOINT_URL`.
-3. In Render, connect `lakhyach/Cadence` as a Docker web service with repository
-   root `.`, Dockerfile `backend/cadence/Dockerfile`, and health path `/health`.
-   Set the production environment values from `.env.production.example`,
-   including `CORS_ORIGINS=https://cadence-health-orcin.vercel.app`,
-   `COOKIE_SAMESITE=none`, and `COOKIE_SECURE=true`.
-4. For a **dedicated synthetic public test database only**, set
-   `ALLOW_STAFF_SELF_REGISTRATION=true` so portfolio visitors can create their
-   own provider accounts and explore the patient, physician, nurse, and
-   specialist experiences. Admin signup remains blocked; create an admin with
-   the one-time bootstrap
-   flow, then remove `ADMIN_BOOTSTRAP_TOKEN`. Never expose the admin account or
-   use the development seed password on a public deployment.
-5. Set the Vercel production `VITE_API_URL` to the restored API's HTTPS URL and
-   redeploy the frontend.
-6. Confirm `/health` reports a connected database and rate limiter. Then try
-   patient registration, intake submission, clinician queue and case review,
-   imaging upload, history, and settings. Keep admin audit access operator-only
-   unless you intentionally provision a separate synthetic admin account.
+## Current deployment and verification
 
-## Visitor guidance
+The public Vercel frontend points to the isolated Render API. The API health
+check reports `status=ok`, `database=connected`, and `rate_limiter=redis`. The
+API's CSRF endpoint returned `200`; CORS allowed the Vercel origin. The live
+frontend loads the sign-in and account-creation forms without the prior outage
+banner. Verification was performed on 2026-12-02. I did not create a persistent
+test account.
 
-The public environment should use synthetic data only. Visitors create their
-own accounts; provider signup is enabled only in this isolated public test
-instance. Cadence's triage is a transparent prioritisation aid, not a
-diagnosis; imaging analysis reports unavailable unless a real clinical AI
-integration is configured.
+The free stack is intentionally temporary:
+
+- Render's free web service spins down when idle, so the first request can take
+  about 50 seconds to wake.
+- Render's free PostgreSQL expires after 30 days and has no automated backups.
+- Render's free Key Value store is non-persistent; it is used for rate limits.
+- Cloudflare R2 has a free usage allowance; usage beyond its allowance may be
+  billed. The bucket is private and its credentials are scoped to this bucket.
+
+See [Render's free instance limits](https://render.com/docs/free) and
+[Cloudflare R2 pricing](https://developers.cloudflare.com/r2/pricing/) before
+keeping this environment online beyond a short portfolio test period.

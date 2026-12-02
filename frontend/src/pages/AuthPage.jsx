@@ -65,7 +65,7 @@ export default function AuthPage() {
             <li><IconCheck size={18} /> Clear separation of model output, heuristics and clinical findings</li>
           </ul>
         </div>
-        <p className="auth__foot">Demonstration environment · synthetic data · not a medical device</p>
+        <p className="auth__foot">Public test environment · synthetic data · not a medical device</p>
       </aside>
 
       <main className="auth__panel">
