@@ -5,7 +5,7 @@ import { Alert, Button, Field, ThemeToggle } from '../ui';
 import { IconCheck, IconEye, IconEyeOff, LogoMark } from '../icons';
 
 export default function AuthPage() {
-  const { login, register, connectionError, retryConnection } = useAuth();
+  const { login, register, connectionError, isWaking, retryConnection } = useAuth();
   const [mode, setMode] = useState('login'); // login | register
   const [form, setForm] = useState({ email: '', password: '', full_name: '', role: 'patient' });
   const [showPassword, setShowPassword] = useState(false);
@@ -64,6 +64,15 @@ export default function AuthPage() {
             <li><IconCheck size={18} /> Medical imaging upload with access-controlled storage</li>
             <li><IconCheck size={18} /> Clear separation of model output, heuristics and clinical findings</li>
           </ul>
+          <div className="auth__try">
+            <strong>Try the complete workflow</strong>
+            <ol>
+              <li>Create a patient test account and submit the sample intake.</li>
+              <li>Sign out, then create a separate clinician test account.</li>
+              <li>Open the review queue and work through the synthetic case.</li>
+            </ol>
+            <p>Clinician roles are unverified test personas. Use fictional information and images only.</p>
+          </div>
         </div>
         <p className="auth__foot">Public test environment · synthetic data · not a medical device</p>
       </aside>
@@ -78,13 +87,23 @@ export default function AuthPage() {
               : 'Register as a patient or clinician to use the Cadence workspace.'}
           </p>
 
-          {connectionError && (
-            <div className="auth__connection" role="alert">
+          <div className="auth__try auth__try--mobile">
+            <strong>Try the complete workflow</strong>
+            <ol>
+              <li>Create a patient account and load the fictional sample intake.</li>
+              <li>Sign out and create a separate clinician test account.</li>
+              <li>Open the queue and review the case.</li>
+            </ol>
+            <p>Clinician roles are unverified test personas. Use fictional information only.</p>
+          </div>
+
+          {(connectionError || isWaking) && (
+            <div className="auth__connection" role="alert" aria-live="assertive">
               <div>
-                <strong>Workspace temporarily unavailable</strong>
-                <p>Cadence could not reach its service. Your account and data have not been changed.</p>
+                <strong>{isWaking ? 'Waking the test service…' : 'Workspace temporarily unavailable'}</strong>
+                <p>{isWaking ? 'The free test API may need up to a minute to start. Keep this page open.' : 'The free test API may be starting after inactivity. Your account and data have not been changed.'}</p>
               </div>
-              <Button type="button" variant="secondary" size="sm" onClick={retryConnection}>Retry connection</Button>
+              <Button type="button" variant="secondary" size="sm" onClick={retryConnection} disabled={isWaking}>{isWaking ? 'Waking…' : 'Wake service'}</Button>
             </div>
           )}
 
@@ -147,15 +166,17 @@ export default function AuthPage() {
           </Field>
 
           {mode === 'register' && (
-            <Field label="Role">
+            <Field label="Role" hint="Clinician roles are unverified test personas; signup does not verify credentials.">
               <select className="select" name="role" value={form.role} onChange={update}>
                 <option value="patient">Patient</option>
-                <option value="physician">Physician</option>
-                <option value="nurse">Nurse</option>
-                <option value="specialist">Specialist</option>
+                <option value="physician">Physician test role · unverified</option>
+                <option value="nurse">Nurse test role · unverified</option>
+                <option value="specialist">Specialist test role · unverified</option>
               </select>
             </Field>
           )}
+
+          {mode === 'register' && <p className="auth__privacy">Public test: use fictional information only. <a href="https://github.com/lakhyach/Cadence/blob/main/docs/PRIVACY.md" target="_blank" rel="noreferrer">Read the data and privacy notes</a>.</p>}
 
           <Button type="submit" block size="lg" disabled={busy}>
             {busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'}

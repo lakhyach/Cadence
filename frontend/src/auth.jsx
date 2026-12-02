@@ -22,6 +22,7 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [status, setStatus] = useState('loading'); // loading | authed | anon
   const [connectionError, setConnectionError] = useState(false);
+  const [isWaking, setIsWaking] = useState(false);
 
   const checkSession = useCallback(async () => {
     setStatus('loading');
@@ -43,6 +44,22 @@ export function AuthProvider({ children }) {
       setConnectionError(!error?.response || error.response.status >= 500 || error.response.status === 429);
     }
   }, []);
+
+  const retryConnection = useCallback(async () => {
+    setIsWaking(true);
+    setConnectionError(false);
+    try {
+      // The free API may be asleep. Give the explicit user retry enough time
+      // for the host to start, while keeping the automatic boot check bounded.
+      await api.get('/health', { timeout: 75000 });
+      await checkSession();
+    } catch {
+      setStatus('anon');
+      setConnectionError(true);
+    } finally {
+      setIsWaking(false);
+    }
+  }, [checkSession]);
 
   // Bootstrap with a bounded session check so an unavailable API cannot trap
   // new visitors on the loading screen.
@@ -93,7 +110,8 @@ export function AuthProvider({ children }) {
       user,
       status,
       connectionError,
-      retryConnection: checkSession,
+      isWaking,
+      retryConnection,
       login,
       register,
       logout,
@@ -101,7 +119,7 @@ export function AuthProvider({ children }) {
       isPatient: !!user && user.role === 'patient',
       isAdmin: !!user && user.role === 'admin',
     }),
-    [user, status, connectionError, checkSession, login, register, logout],
+    [user, status, connectionError, isWaking, retryConnection, login, register, logout],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

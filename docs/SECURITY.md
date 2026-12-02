@@ -4,6 +4,10 @@ This document describes what is actually implemented, how it is verified,
 and — just as importantly — what is **not** implemented. Reporting a
 vulnerability: see [../SECURITY.md](../SECURITY.md).
 
+For a current category-level review plan and explicit verification gaps, see
+[SECURITY_VERIFICATION.md](SECURITY_VERIFICATION.md). Account deletion is new
+and its full verification remains pending.
+
 ## Implemented and tested
 
 ### Authentication

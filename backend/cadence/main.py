@@ -9,6 +9,7 @@ Run:  uvicorn backend.cadence.main:app --reload --port 8000
 from __future__ import annotations
 
 import json
+import logging
 import os
 import secrets
 from contextlib import asynccontextmanager
@@ -41,6 +42,7 @@ from .schemas import (
     AdminUserCreateRequest,
     BootstrapAdminRequest,
     ConsultationEventOut,
+    DeleteAccountRequest,
     ConsultationIn,
     ConsultationOut,
     ConsultationUpdateIn,
@@ -72,9 +74,11 @@ from .security import (
     issue_csrf_token,
     require_csrf,
     revoke_session,
+    verify_password,
 )
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -321,12 +325,69 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)):
         revoke_session(db, raw)
     response.delete_cookie(SESSION_COOKIE, path="/")
     response.delete_cookie(CSRF_COOKIE, path="/")
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    response.status_code = status.HTTP_204_NO_CONTENT
+    return response
 
 
 @app.get("/auth/me", response_model=UserOut)
 def me(user: CurrentUser):
     return user
+
+
+@app.delete("/auth/account", status_code=status.HTTP_204_NO_CONTENT)
+def delete_account(
+    payload: DeleteAccountRequest,
+    user: CurrentUser,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Delete the signed-in test account and its data after password confirmation."""
+    if user.role == UserRole.ADMIN:
+        raise HTTPException(status_code=403, detail="Administrator accounts must be removed by an operator.")
+    if not verify_password(payload.password, user.hashed_password):
+        raise HTTPException(status_code=403, detail="Password confirmation failed.")
+
+    image_keys: list[str] = []
+    if user.patient_profile:
+        image_keys = [row.storage_key for row in db.query(MedicalImage).filter(
+            MedicalImage.patient_id == user.patient_profile.id
+        ).all()]
+
+    # Remove direct personal references from older audit/timeline records.
+    # A small, deidentified account deletion event is written after commit.
+    db.query(AuditLog).filter(AuditLog.user_id == user.id).update(
+        {AuditLog.user_id: None, AuditLog.resource_id: None, AuditLog.details: None,
+         AuditLog.ip_address: None, AuditLog.user_agent: None},
+        synchronize_session=False,
+    )
+    failed_login_fragment = f'"email": {json.dumps(user.email)}'
+    db.query(AuditLog).filter(
+        AuditLog.action == "user.login_failed",
+        AuditLog.details.contains(failed_login_fragment, autoescape=True),
+    ).update(
+        {AuditLog.details: None, AuditLog.ip_address: None, AuditLog.user_agent: None},
+        synchronize_session=False,
+    )
+    db.query(ConsultationEvent).filter(ConsultationEvent.actor_user_id == user.id).update(
+        {ConsultationEvent.actor_user_id: None}, synchronize_session=False
+    )
+    db.delete(user)
+    db.commit()
+
+    for key in image_keys:
+        try:
+            storage.delete_image(key)
+        except Exception:  # noqa: BLE001 - DB records are gone; surface no storage details to clients.
+            logger.warning("Private media cleanup failed after account deletion")
+
+    audit.record(
+        db, user_id=None, action="account.delete", resource_type="account",
+        details={"identity_removed": True, "media_cleanup_attempted": len(image_keys)},
+    )
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    response.delete_cookie(CSRF_COOKIE, path="/")
+    response.status_code = status.HTTP_204_NO_CONTENT
+    return response
 
 
 # --------------------------------------------------------------------------

@@ -19,6 +19,10 @@ is never returned as JSON or stored in browser storage.
 3. `POST /auth/register` creates a user, `POST /auth/login` starts a session,
    and `GET /auth/me` returns the current user.
 4. `POST /auth/logout` revokes the current session and clears its cookies.
+5. `DELETE /auth/account` deletes the signed-in non-admin account after a
+   password confirmation. Patient-owned records are removed when deleting a
+   patient; clinician-owned cases stay in place and are unassigned. Private
+   image object removal is attempted after the database commit.
 
 | Role | Permissions |
 | --- | --- |
@@ -47,6 +51,7 @@ means physician, nurse, specialist, or admin.
 | `POST` | `/auth/login` | Public + CSRF | Form fields `username` (email) and `password`; returns `{user, csrf_token}` and session cookies |
 | `GET` | `/auth/me` | Session | Returns `{id, email, full_name, role, is_active, created_at}` |
 | `POST` | `/auth/logout` | Session + CSRF | Revokes session; returns `204` |
+| `DELETE` | `/auth/account` | Session + CSRF | `{password}` confirmation; deletes the signed-in non-admin account and returns `204`; admins receive `403` |
 | `POST` | `/auth/bootstrap-admin` | Disabled unless bootstrap token is configured | One-time initial admin; `X-Bootstrap-Token` possession gate, then self-disarms |
 | `POST` | `/admin/users` | Admin + CSRF | `{email, password, full_name, role}`; creates any account role (`201`) |
 

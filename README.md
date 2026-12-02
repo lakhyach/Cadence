@@ -46,6 +46,7 @@ accounts are operator-only. There are no shared demo credentials.
 - [Quality and verification](#quality-and-verification)
 - [Deployment](#deployment)
 - [Security, privacy, and clinical scope](#security-privacy-and-clinical-scope)
+- [Security verification guide](docs/SECURITY_VERIFICATION.md)
 - [Known limitations](#known-limitations)
 - [Repository map](#repository-map)
 - [Project notes](#project-notes)
@@ -65,6 +66,11 @@ PostgreSQL database, Redis key-value store, and private R2 media bucket are
 separate from any other Cadence environment. Free services can sleep or expire;
 see [deployment notes](docs/DEPLOYMENT.md) before relying on the hosted test
 data.
+
+Read the [privacy and data lifecycle notice](docs/PRIVACY.md) before entering
+anything. Settings supports account deletion. The
+[security verification guide](docs/SECURITY_VERIFICATION.md) separates
+implemented controls from checks that still need evidence.
 
 ## Product tour
 
@@ -315,7 +321,7 @@ backend/cadence/       FastAPI application, security, models, triage, storage
 backend/tests/         API, access-control, rate-limit, and storage tests
 frontend/src/          React application, routes, auth, components, styles
 frontend/e2e/          Playwright journeys and synthetic screenshot capture
-docs/                  API, architecture, deployment, development, security
+docs/                  API, architecture, deployment, privacy, security
 docs/img/              Social card and product screenshots
 .github/workflows/     CI checks and deployment automation
 legacy/                Attributed upstream material retained for reference

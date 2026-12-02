@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { cloneElement, isValidElement, useEffect, useId, useRef, useState } from 'react';
 import { useTheme } from './theme';
 import { IconAlert, IconClose, IconMoon, IconSparkles, IconSun } from './icons';
 
@@ -86,17 +86,41 @@ export function PageHeader({ title, subtitle, actions }) {
 }
 
 export function Field({ label, hint, error, required, children }) {
+  const generatedId = useId();
+  const controlId = `field-${generatedId.replace(/:/g, '')}`;
+  const hintId = `${controlId}-hint`;
+  const errorId = `${controlId}-error`;
+  const descriptions = [hint && !error ? hintId : null, error ? errorId : null].filter(Boolean);
+  let bound = false;
+  let labelControlId = controlId;
+  const bindControl = (node) => {
+    if (!isValidElement(node)) return node;
+    if (!bound && ['input', 'select', 'textarea'].includes(String(node.type))) {
+      bound = true;
+      const existing = node.props['aria-describedby'];
+      labelControlId = node.props.id || controlId;
+      return cloneElement(node, {
+        id: labelControlId,
+        required: required ? true : node.props.required,
+        'aria-invalid': error ? true : node.props['aria-invalid'],
+        'aria-describedby': [...new Set([existing, ...descriptions].filter(Boolean).flatMap((value) => String(value).split(/\s+/)))].join(' ') || undefined,
+      });
+    }
+    if (node.props?.children) return cloneElement(node, {}, React.Children.map(node.props.children, bindControl));
+    return node;
+  };
+  const boundChildren = React.Children.map(children, bindControl);
   return (
     <div className="field">
       {label ? (
-        <label>
+        <label htmlFor={labelControlId}>
           {label}
           {required ? ' *' : ''}
         </label>
       ) : null}
-      {children}
-      {hint && !error ? <span className="field__hint">{hint}</span> : null}
-      {error ? <span className="field__error">{error}</span> : null}
+      {boundChildren}
+      {hint && !error ? <span className="field__hint" id={hintId}>{hint}</span> : null}
+      {error ? <span className="field__error" id={errorId} role="alert">{error}</span> : null}
     </div>
   );
 }
@@ -267,9 +291,9 @@ export function Modal({ open, title, onClose, children, footer }) {
   if (!open) return null;
   return (
     <div className="modal__scrim" onMouseDown={onClose}>
-      <div ref={dialogRef} className="modal" role="dialog" aria-modal="true" aria-label={title} onMouseDown={(e) => e.stopPropagation()}>
+      <div ref={dialogRef} className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" onMouseDown={(e) => e.stopPropagation()}>
         <div className="modal__head">
-          <h3>{title}</h3>
+          <h3 id="modal-title">{title}</h3>
           <button className="btn btn--ghost btn--sm" onClick={onClose} aria-label="Close dialog">
             <IconClose size={18} />
           </button>

@@ -9,6 +9,10 @@ export default function NewConsultation() {
   const [form, setForm] = useState({ chief_complaint: '', symptoms: '' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const loadExample = () => setForm({
+    chief_complaint: 'Fictional example: persistent cough and low-grade fever for three days.',
+    symptoms: 'cough, fever, fatigue',
+  });
 
   const update = (e) => setForm((f) => ({ ...f, [e.target.name]: e.target.value }));
 
@@ -41,6 +45,10 @@ export default function NewConsultation() {
 
       <div className="grid grid--2" style={{ alignItems: 'start' }}>
         <form className="card" onSubmit={submit}>
+          <div className="sample-case">
+            <div><strong>Want to explore the workflow?</strong><p>Load a fictional example, then submit it to see the rules based priority and clinician review flow.</p></div>
+            <Button type="button" size="sm" variant="secondary" onClick={loadExample} disabled={busy}>Load sample intake</Button>
+          </div>
           {error && <div style={{ marginBottom: 'var(--s-4)' }}><Alert kind="error">{error}</Alert></div>}
 
           <Field label="Chief complaint" required hint="What is the main reason for your visit?">

@@ -2,10 +2,10 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { api, errorMessage } from '../api/client';
 import { useAuth } from '../auth';
 import { useTheme } from '../theme';
-import { Alert, Button, Card, Field, PageHeader } from '../ui';
+import { Alert, Button, Card, Field, Modal, PageHeader } from '../ui';
 
 export default function Settings() {
-  const { user, isPatient, logout } = useAuth();
+  const { user, isPatient, isAdmin, logout } = useAuth();
   const { theme, toggle } = useTheme();
 
   const [profile, setProfile] = useState(null);
@@ -13,6 +13,10 @@ export default function Settings() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   const load = useCallback(async () => {
     if (!isPatient) {
@@ -59,6 +63,19 @@ export default function Settings() {
       setError(errorMessage(err, 'Could not save your profile.'));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const deleteAccount = async (e) => {
+    e.preventDefault();
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      await api.delete('/auth/account', { data: { password: deletePassword } });
+      await logout();
+    } catch (err) {
+      setDeleteError(errorMessage(err, 'Could not delete this account.'));
+      setDeleting(false);
     }
   };
 
@@ -145,7 +162,32 @@ export default function Settings() {
             </Card>
           )
         )}
+
+        {!isAdmin && <Card>
+          <div className="eyebrow" style={{ marginBottom: 'var(--s-3)' }}>Data controls</div>
+          <div className="card__title" style={{ marginBottom: 'var(--s-2)' }}>Delete this test account</div>
+          <p className="muted" style={{ maxWidth: 680 }}>{isPatient ? 'This permanently removes your account, profile, consultations, case history and image records. The app attempts to delete the private image files too.' : 'This permanently removes your account and clinician profile. Patient-owned cases stay in place and are unassigned from this account.'} A deidentified account deletion security event may remain.</p>
+          <Button variant="danger" onClick={() => { setDeleteError(''); setDeletePassword(''); setDeleteOpen(true); }}>Delete account and test data</Button>
+        </Card>}
       </div>
+
+      <Modal
+        open={deleteOpen}
+        title="Permanently delete account?"
+        onClose={() => !deleting && setDeleteOpen(false)}
+        footer={<>
+          <Button variant="secondary" onClick={() => setDeleteOpen(false)} disabled={deleting}>Cancel</Button>
+          <Button variant="danger" type="submit" form="delete-account-form" disabled={deleting || !deletePassword}>{deleting ? 'Deleting…' : 'Delete account'}</Button>
+        </>}
+      >
+        <form id="delete-account-form" onSubmit={deleteAccount}>
+          <p>{isPatient ? 'This removes your test account, patient profile, consultations, image records and attempts to delete uploaded image files.' : 'This removes your test account and clinician profile. Patient-owned cases remain and are unassigned from this clinician.'} This cannot be undone.</p>
+          {deleteError && <div style={{ marginBottom: 'var(--s-4)' }}><Alert kind="error">{deleteError}</Alert></div>}
+          <Field label="Confirm with your password" required>
+            <input className="input" type="password" autoComplete="current-password" value={deletePassword} onChange={(e) => setDeletePassword(e.target.value)} required />
+          </Field>
+        </form>
+      </Modal>
     </div>
   );
 }

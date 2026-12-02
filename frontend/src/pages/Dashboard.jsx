@@ -92,7 +92,7 @@ export default function Dashboard() {
         title={`Good to see you, ${firstName}`}
         subtitle={
           isProvider
-            ? 'Live overview of the clinical queue and recent activity.'
+          ? 'Live overview of the clinical queue and recent activity. Clinician roles on this public test are unverified.'
             : 'Your consultations and imaging, all in one place.'
         }
         actions={

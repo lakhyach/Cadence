@@ -11,6 +11,12 @@ supports patient, physician, nurse, and specialist roles. Admin accounts cannot
 be created through public signup; administrative access remains operator-only.
 There are no shared demo credentials.
 
+Clinician signup roles are test personas and do not verify professional
+credentials. For the full patient-to-clinician workflow, create a patient
+account, load the fictional sample intake, submit it, sign out, and create a
+separate clinician account to review it. Account data can be removed from
+Settings; see the [privacy and data lifecycle note](PRIVACY.md).
+
 Use synthetic information only. Cadence's triage is a transparent
 prioritisation aid, not a diagnosis or medical device. Clinical AI is disabled,
 so imaging analysis reports unavailable rather than inventing findings.
@@ -21,6 +27,7 @@ so imaging analysis reports unavailable rather than inventing findings.
 - Create a clinician account and explore the case queue and case review.
 - Upload a synthetic imaging file to private object storage.
 - Review history and account settings.
+- Use Settings to permanently delete a test account and its associated data.
 
 The account-creation screen is captured from the live app in
 [`docs/img/live-sign-up.png`](img/live-sign-up.png). It does not contain a

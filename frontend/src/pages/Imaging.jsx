@@ -143,27 +143,28 @@ export default function Imaging() {
               </select>
             </Field>
 
-            <div
+            <button
+              type="button"
               className={`dropzone ${dragging ? 'is-drag' : ''}`}
               onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
               onDragLeave={() => setDragging(false)}
               onDrop={(e) => { e.preventDefault(); setDragging(false); pickFile(e.dataTransfer.files[0]); }}
               onClick={() => inputRef.current?.click()}
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && inputRef.current?.click()}
+              aria-describedby="upload-help"
             >
               <IconUpload size={28} />
-              <p style={{ marginTop: 8, fontWeight: 600 }}>{file ? file.name : 'Choose or drop an image'}</p>
-              <p className="subtle" style={{ fontSize: '0.82rem' }}>JPEG, PNG or WebP · up to 10 MB</p>
-              <input
-                ref={inputRef}
-                type="file"
-                accept={ACCEPT.join(',')}
-                onChange={(e) => pickFile(e.target.files[0])}
-                aria-label="Choose image file"
-              />
-            </div>
+              <span style={{ display: 'block', marginTop: 8, fontWeight: 600 }}>{file ? file.name : 'Choose or drop an image'}</span>
+              <span id="upload-help" className="subtle" style={{ display: 'block', fontSize: '0.82rem' }}>JPEG, PNG or WebP · up to 10 MB</span>
+            </button>
+            <input
+              ref={inputRef}
+              className="sr-only"
+              type="file"
+              accept={ACCEPT.join(',')}
+              onChange={(e) => pickFile(e.target.files[0])}
+              aria-label="Choose image file"
+              tabIndex={-1}
+            />
 
             {preview && (
               <div style={{ marginTop: 'var(--s-4)' }}>
