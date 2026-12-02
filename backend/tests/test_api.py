@@ -11,6 +11,9 @@ import json
 
 from PIL import Image
 
+from backend.cadence.database import SessionLocal
+from backend.cadence.models import AuditLog, Consultation, ConsultationEvent, MedicalImage, PatientProfile, ProviderProfile, User
+from backend.cadence.storage import read_image
 from conftest import get_csrf, login, register
 
 
@@ -81,7 +84,9 @@ def test_logout_revokes_session(client):
     )
     authed = login(client, "out@example.com", "password123")
     assert authed.get("/auth/me").status_code == 200
-    authed.post("/auth/logout")
+    logged_out = authed.post("/auth/logout")
+    assert logged_out.status_code == 204
+    assert "cadence_session" in logged_out.headers.get("set-cookie", "")
     # After server-side revocation the same cookie must no longer authenticate.
     res = authed.client.get(
         "/auth/me", cookies={"cadence_session": authed.session}
@@ -488,4 +493,86 @@ def test_timeline_object_level_access(client, patient):
     other = login(client, f"snoop{tag}@example.com", "password123")
     assert other.get(f"/consultations/{cid}/events").status_code == 403
     assert patient.get(f"/consultations/{cid}/events").status_code == 200
+
+
+# --- Account deletion --------------------------------------------------------
+def test_patient_account_deletion_removes_records_and_private_image(client):
+    tag = _uniq()
+    email = f"delete-{tag}@example.com"
+    assert register(
+        client, email=email, password="password123", full_name="Delete Me", role="patient"
+    ).status_code == 201
+    patient = login(client, email, "password123")
+    user_id = patient.get("/auth/me").json()["id"]
+    consultation = patient.post(
+        "/consultations", json={"chief_complaint": "Fictional", "symptoms": "cough"}
+    ).json()
+    upload = patient.post(
+        "/images",
+        files={"file": ("synthetic.png", _png_bytes(), "image/png")},
+        data={"image_type": "xray", "consultation_id": str(consultation["id"])},
+    )
+    assert upload.status_code == 201
+    with SessionLocal() as db:
+        image_key = db.query(MedicalImage.storage_key).filter(
+            MedicalImage.id == upload.json()["id"]
+        ).scalar()
+
+    response = patient.delete("/auth/account", json={"password": "password123"})
+    assert response.status_code == 204
+    assert "cadence_session" in response.headers.get("set-cookie", "")
+    assert patient.client.get("/auth/me", cookies={"cadence_session": patient.session}).status_code == 401
+
+    with SessionLocal() as db:
+        assert db.query(User).filter(User.id == user_id).count() == 0
+        assert db.query(PatientProfile).filter(PatientProfile.user_id == user_id).count() == 0
+        assert db.query(Consultation).filter(Consultation.id == consultation["id"]).count() == 0
+        assert db.query(MedicalImage).filter(MedicalImage.id == upload.json()["id"]).count() == 0
+        deletion_event = db.query(AuditLog).filter(AuditLog.action == "account.delete").order_by(AuditLog.id.desc()).first()
+        assert deletion_event is not None and deletion_event.user_id is None
+        assert email not in (deletion_event.details or "")
+    assert read_image(image_key) is None
+
+
+def test_account_deletion_requires_correct_password(client):
+    tag = _uniq()
+    email = f"keep-{tag}@example.com"
+    register(client, email=email, password="password123", full_name="Keep Me", role="patient")
+    patient = login(client, email, "password123")
+    response = patient.delete("/auth/account", json={"password": "wrong-password"})
+    assert response.status_code == 403
+    assert patient.get("/auth/me").status_code == 200
+
+
+def test_clinician_account_deletion_unassigns_but_keeps_patient_case(client):
+    tag = _uniq()
+    patient_email = f"case-{tag}@example.com"
+    clinician_email = f"clinician-delete-{tag}@example.com"
+    register(client, email=patient_email, password="password123", full_name="Case Owner", role="patient")
+    patient = login(client, patient_email, "password123")
+    case = patient.post(
+        "/consultations", json={"chief_complaint": "Fictional case", "symptoms": "fever"}
+    ).json()
+    register(client, email=clinician_email, password="password123", full_name="Test Clinician", role="physician")
+    clinician = login(client, clinician_email, "password123")
+    clinician_id = clinician.get("/auth/me").json()["id"]
+    assert clinician.post(f"/consultations/{case['id']}/claim").status_code == 200
+
+    response = clinician.delete("/auth/account", json={"password": "password123"})
+    assert response.status_code == 204
+    remaining_case = patient.get(f"/consultations/{case['id']}").json()
+    assert remaining_case["provider_id"] is None
+    assert patient.get(f"/consultations/{case['id']}/events").status_code == 200
+    with SessionLocal() as db:
+        assert db.query(ProviderProfile).filter(ProviderProfile.user_id == clinician_id).count() == 0
+        assert db.query(Consultation).filter(Consultation.id == case["id"]).count() == 1
+        assert db.query(ConsultationEvent).filter(
+            ConsultationEvent.actor_user_id == clinician_id
+        ).count() == 0
+
+
+def test_admin_cannot_self_delete(admin):
+    response = admin.delete("/auth/account", json={"password": "password123"})
+    assert response.status_code == 403
+    assert admin.get("/auth/me").status_code == 200
 

@@ -17,7 +17,7 @@ test.describe('imaging flow', () => {
     await expect(page.locator('.topbar__title')).toHaveText('Medical imaging');
     await expect(page.locator('.ai-banner')).toBeVisible(); // standing disclaimer
 
-    await page.setInputFiles('.dropzone input[type="file"]', sampleImagePath());
+    await page.setInputFiles('input[aria-label="Choose image file"]', sampleImagePath());
     await expect(page.locator('img.preview')).toBeVisible();
     await page.getByRole('button', { name: /Upload image/ }).click();
 
@@ -41,7 +41,7 @@ test.describe('imaging flow', () => {
     const { context, page } = await authedContext(browser, { ...SEED.patient });
 
     await page.goto('/imaging');
-    await page.setInputFiles('.dropzone input[type="file"]', sampleImagePath());
+    await page.setInputFiles('input[aria-label="Choose image file"]', sampleImagePath());
     await page.getByRole('button', { name: /Upload image/ }).click();
     const list = await page.request.get(`${API_URL}/images`);
     expect(list.status()).toBe(200);

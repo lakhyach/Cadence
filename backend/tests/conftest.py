@@ -78,7 +78,11 @@ class AuthedClient:
         return self._mutate("patch", url, **kw)
 
     def delete(self, url, **kw):
-        return self._mutate("delete", url, **kw)
+        kw["cookies"] = self._cookies(kw.get("cookies"))
+        headers = dict(kw.get("headers") or {})
+        headers.setdefault("X-CSRF-Token", self.csrf)
+        kw["headers"] = headers
+        return self.client.request("DELETE", url, **kw)
 
 
 def get_csrf(client) -> str:
