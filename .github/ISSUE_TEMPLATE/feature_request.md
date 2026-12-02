@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Cadence is a focused demonstration project. Scope discipline matters —
+        Cadence is a focused synthetic-data portfolio project. Scope discipline matters —
         see CONTRIBUTING.md. Ideas that imply regulated-healthcare
         responsibilities (MFA systems, billing, PHI export) are out of scope.
   - type: textarea

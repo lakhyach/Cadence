@@ -22,6 +22,10 @@ so imaging analysis reports unavailable rather than inventing findings.
 - Upload a synthetic imaging file to private object storage.
 - Review history and account settings.
 
+The account-creation screen is captured from the live app in
+[`docs/img/live-sign-up.png`](img/live-sign-up.png). It does not contain a
+created user or patient information.
+
 ## Current deployment and verification
 
 The public Vercel frontend points to the isolated Render API. The API health
@@ -33,12 +37,15 @@ test account.
 
 The free stack is intentionally temporary:
 
-- Render's free web service spins down when idle, so the first request can take
-  about 50 seconds to wake.
-- Render's free PostgreSQL expires after 30 days and has no automated backups.
-- Render's free Key Value store is non-persistent; it is used for rate limits.
-- Cloudflare R2 has a free usage allowance; usage beyond its allowance may be
-  billed. The bucket is private and its credentials are scoped to this bucket.
+- Render's free web service spins down after 15 minutes without traffic; waking
+  can take about one minute. The first request may therefore be slow.
+- Render's free PostgreSQL is limited to 1 GB, expires after 30 days, has no
+  backups, and is deleted after its post-expiry upgrade grace period.
+- Render's free Key Value store is in-memory only; it holds rate-limit windows,
+  not the system of record.
+- Cloudflare R2 Standard includes monthly free storage and operation allowances;
+  overages may be billed. The bucket is private and its credentials are scoped
+  to this bucket.
 
 See [Render's free instance limits](https://render.com/docs/free) and
 [Cloudflare R2 pricing](https://developers.cloudflare.com/r2/pricing/) before

@@ -57,17 +57,18 @@ vulnerability: see [../SECURITY.md](../SECURITY.md).
 - `/health` reports degraded DB status without exposing internals; error
   responses carry human-safe details, no stack traces or SQL.
 
-## Verified by
+## Verification coverage
 
-- `backend/tests/` — 27 passing tests: session lifecycle, revocation,
+- `backend/tests/` covers session lifecycle, revocation,
   CSRF mismatch/absence, untrusted origin, cross-user/object access,
   upload validation (non-image, oversized, mismatched MIME), honest AI
   status, production staff-registration gate, audit content policy.
-- `frontend/e2e/` — 16 Playwright specs: real-browser auth flows, role
+- `frontend/e2e/` covers real-browser auth flows, role
   separation through the UI *and* direct API bypass, refresh/logout
   persistence, no-token-in-storage assertion, responsive + reduced-motion.
 - CI (`.github/workflows/ci.yml`) runs both suites plus lint, build,
-  `npm audit` and `pip-audit` on every PR.
+  `npm audit`, `pip-audit`, Redis-backed limiting, S3-compatible storage, and
+  migrations on pushes and pull requests to `main`.
 
 ## Known limitations (by design, for a demo)
 
@@ -77,10 +78,14 @@ vulnerability: see [../SECURITY.md](../SECURITY.md).
 | Foreign-object access answers 403, missing objects 404 | Authenticated users can probe id existence; acceptable for a demo, uniform 404s are an option for stricter deployments. |
 | `X-Forwarded-For` is trusted for IP limiting | Deployments must strip client-supplied XFF at the edge (documented in DEPLOYMENT.md). |
 | In-memory rate limiter is per-process without Redis | Fine for one dev worker; production boot requires `REDIS_URL`. |
-| No MFA, no password reset, no admin user management UI | Out of scope; seeded accounts only. |
+| No MFA, email verification, password reset, or admin management UI | Administrative account provisioning is API-only; the isolated public test permits patient and clinician signup, while admin signup remains disabled. |
 | Audit log has no external tamper-proofing (WORM) | Adequate for a demo; regulated deployments need append-only storage/replication. |
 | TLS termination assumed external | Cookies are `Secure` in production; you must provide HTTPS. |
 | Triage score is a keyword heuristic | Labelled as such in UI and API; never a diagnosis. |
 
-Cadence is a portfolio demonstration. Nothing here constitutes a HIPAA/GDPR
-compliance claim, and the app must not process real patient data.
+The public portfolio configuration explicitly enables non-admin staff signup
+for synthetic testing. The default production setting remains off. Admin
+creation is always operator-gated and cannot be done through public signup.
+
+Cadence is a portfolio software project. Nothing here constitutes a
+HIPAA/GDPR compliance claim, and the app must not process real patient data.

@@ -1,8 +1,8 @@
 # Security Policy
 
-Cadence Health is a **demonstration application** that handles only
-synthetic data — but security is still core to how it is built, so findings
-are taken seriously.
+Cadence Health is a **public portfolio test application** that handles only
+synthetic data. Do not submit real patient, personal health, or other sensitive
+information. Security findings are taken seriously.
 
 ## Reporting a vulnerability
 

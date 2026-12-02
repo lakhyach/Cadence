@@ -1,7 +1,7 @@
 # Contributing to Cadence Health
 
-Thanks for taking an interest. Cadence is a portfolio-grade demonstration of
-a clinical coordination workspace — the bar is "would a careful engineer be
+Thanks for taking an interest. Cadence is a public, synthetic-data portfolio
+test of a clinical coordination workspace — the bar is "would a careful engineer be
 proud to ship this", so small, well-tested changes are very welcome.
 
 ## Ground rules
@@ -16,6 +16,9 @@ proud to ship this", so small, well-tested changes are very welcome.
 - **Tests move with the change.** Backend: pytest (`backend/tests/`).
   User-visible flows: Playwright (`frontend/e2e/`). A PR that fixes a bug
   should add the regression test that would have caught it.
+- **Public service boundaries.** The hosted app is for account-based synthetic
+  testing. Admins remain operator-provisioned; never add a shared live account
+  or embed credentials in documentation.
 
 ## Workflow
 

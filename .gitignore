@@ -132,6 +132,7 @@ screenshots/
 .e2e/
 .shots/
 .shots_verify/
+.playwright-mcp/
 test-results/
 playwright-report/
 

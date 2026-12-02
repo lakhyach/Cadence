@@ -1,106 +1,124 @@
-# Cadence — Architecture
+# Cadence architecture
 
-Cadence Health is a **single consolidated FastAPI service** plus a **React SPA**.
-It replaces the original MedFlow micro-service split (kept under `legacy/`
-for provenance) with one deployable API backed by a real relational
-database — no mocks, no in-memory demo stores.
+Cadence is a React single-page application backed by one consolidated FastAPI
+service. The production boundary is intentionally small: one API owns
+authentication, access checks, domain workflows, audit events, and media
+metadata; external services provide persistent records, shared rate limiting,
+and private image bytes.
 
 ```mermaid
 flowchart LR
-    SPA["React SPA<br/>frontend/ (Vite, Router v7)"] -->|"HTTPS · HttpOnly session cookie<br/>+ X-CSRF-Token header"| API["Cadence API<br/>backend/cadence (FastAPI)"]
-    API --> DB[("PostgreSQL prod<br/>SQLite dev")]
-    API --> DISK[("Local disk storage<br/>STORAGE_DIR volume")]
-    API -.->|"optional REDIS_URL"| REDIS[("Redis<br/>shared rate limiting")]
-    API -.->|"optional CLINICAL_AI_ENDPOINT"| AI["Clinical AI provider<br/>(honest boundary)"]
+  U["Browser"] --> SPA["React 18 · Vite SPA\nVercel"]
+  SPA -->|"HTTPS · HttpOnly session cookie\nCSRF token + Origin"| API["FastAPI\nRender Docker service"]
+  API --> DB[("PostgreSQL")]
+  API --> KV[("Redis / Valkey\nrate-limit windows")]
+  API --> R2[("Private S3-compatible media\nCloudflare R2 in public test")]
+  API -. "optional integration\nDisabled in public test" .-> AI["Operator-configured\nclinical-vision endpoint"]
+  API --> AUD["Security audit records"]
+  API --> TRI["Deterministic triage rules"]
 ```
 
-## Backend module map (`backend/cadence/`)
+## Request and trust boundaries
 
-| Module           | Responsibility                                                                 |
-| ---------------- | ------------------------------------------------------------------------------ |
-| `main.py`        | FastAPI app, routers, default rate-limit middleware, endpoint handlers          |
-| `config.py`      | Env-driven settings; production boot fails closed on insecure defaults          |
-| `database.py`    | Engine/session factory; portable across SQLite and PostgreSQL                   |
-| `models.py`      | SQLAlchemy ORM: User, PatientProfile, ProviderProfile, Consultation, MedicalImage, AuditLog, Session |
-| `schemas.py`     | Pydantic v2 request/response contracts (allowlisted update payloads)            |
-| `security.py`    | Password hashing, opaque sessions, CSRF + origin guard, RBAC guards             |
-| `triage_engine.py` | Deterministic keyword-based prioritisation — labelled as a heuristic, never a diagnosis |
-| `ai_provider.py` | Optional external clinical-AI integration; returns `unavailable` when unconfigured |
-| `storage.py`     | Upload validation (magic bytes via Pillow), random keys, traversal-safe reads   |
-| `ratelimit.py`   | Atomic sliding-window limits: Redis (shared) or in-process (dev)                |
-| `audit.py`       | Append-only audit records written by every security-relevant action             |
-| `seed.py`        | Synthetic demo data; never invoked by any deployment entrypoint                 |
-| `migrations/`    | Alembic environment + versioned schema (production migration path)              |
+1. The Vite SPA sends requests to the configured API origin using credentials.
+   `VITE_API_URL` is a public build-time URL, never a secret.
+2. Login creates a cryptographically random opaque session. The browser gets
+   it in an `HttpOnly` cookie; the database stores only the SHA-256 token hash,
+   expiry, and revocation state.
+3. The SPA obtains a double-submit CSRF token and mirrors it in
+   `X-CSRF-Token` for unsafe methods. The server also checks the request origin
+   against `CORS_ORIGINS`.
+4. FastAPI dependencies enforce roles; handlers enforce record ownership at
+   each consultation, profile, and image access boundary.
+5. Image bytes are validated and stored under a random key in local storage
+   during development or an S3-compatible bucket in production. Retrieval
+   passes through authenticated API routes; bucket objects are not public.
 
-## Session security model
+## Backend module map
 
-1. `POST /auth/login` verifies the bcrypt password, then creates an opaque
-   session: a `secrets.token_urlsafe(32)` random token is returned to the
-   browser **only** as an `HttpOnly` `cadence_session` cookie; the database
-   stores its SHA-256 hash, expiry, IP and user-agent. Logout / admin action
-   flips `revoked`; expiry is checked on every request. A database leak is
-   therefore not replayable, and JavaScript can never read the token.
-2. CSRF uses **double-submit**: a non-HttpOnly `cadence_csrf` cookie is
-   mirrored by the SPA into the `X-CSRF-Token` header on every unsafe
-   request, and the server additionally validates the request `Origin`
-   against the configured CORS allowlist. Both must pass.
-3. No JWTs, no bearer tokens, nothing authentication-related in
-   `localStorage`/`sessionStorage` (an E2E spec asserts this).
+| Module | Responsibility |
+| --- | --- |
+| `main.py` | FastAPI app, routes, middleware, CSRF/session handling, lifecycle events |
+| `config.py` | Environment-backed settings and production startup safety checks |
+| `database.py` | SQLAlchemy engine/session and initial table setup |
+| `models.py` | User, profile, consultation, timeline, image, audit, and session models |
+| `schemas.py` | Pydantic request/response contracts, allowlisted updates, paginated envelope |
+| `security.py` | Password hashing, cookie sessions, CSRF/origin checks, role guards |
+| `triage_engine.py` | Deterministic symptom/history prioritisation; no model inference |
+| `ai_provider.py` | Optional external provider boundary; honest unavailable/error states |
+| `storage.py` | Content validation and local/S3-compatible save/read/delete abstraction |
+| `ratelimit.py` | Atomic Redis sliding window; in-process fallback for local development |
+| `audit.py` | Append-only security-event recording without clinical prose |
+| `seed.py` | Synthetic local development accounts and cases; not run in deployment |
+| `migrations/` | Alembic environment and versioned schema changes |
 
-## Authorization
+## Core data flows
 
-- **RBAC:** `patient` vs provider roles (`physician`, `nurse`, `specialist`,
-  `admin`) enforced by FastAPI dependencies on every route.
-- **Object-level:** patients only ever see their own consultations, images
-  and profile — enforced server-side per row (403 on foreign ids), verified
-  by cross-user tests in both the pytest and Playwright suites.
-- **Uploads:** patients can only attach images to their own consultations;
-  the stored/served `Content-Type` is derived from the decoded bytes, never
-  from the client claim.
-- **Privilege escalation:** in production, self-registration of staff roles
-  is refused unless `ALLOW_STAFF_SELF_REGISTRATION=true` is explicit.
+### Patient intake
 
-## File storage
+`POST /consultations` validates the complaint and symptoms, reads the caller's
+patient profile, evaluates deterministic triage rules, persists the result and
+disclaimer, records a lifecycle event, and writes a security audit event. The
+consultation then appears in the provider queue. Triage never claims to
+diagnose.
 
-Uploads are validated (allowlisted MIME, Pillow `verify()` magic-byte check,
-size cap), renamed to random UUID keys and written under `STORAGE_DIR`
-(outside the web root; a Docker volume in compose). Bytes are served only
-through `GET /images/{id}/file`, which re-checks object-level access on
-every request. The interface is deliberately small so an S3/MinIO backend
-can replace it without touching callers.
+### Clinician review
 
-## Rate limiting
+Providers query `/triage/queue` with server-side filters, search, sort, and
+pagination. Claiming a case assigns it to a provider and records a timeline
+event. Subsequent status transitions are checked against the workflow; invalid
+transitions are rejected rather than silently stored. The timeline and the
+security audit log are separate records with distinct purposes.
 
-Middleware + per-route limits (auth, uploads, default) share one interface:
-`REDIS_URL` set → atomic Lua counter in Redis (correct across workers);
-unset → per-process sliding window for frictionless dev. If a configured
-Redis errors, requests **fail closed** (503) by default — never silently
-unlimited. Behaviour is documented and tested; see `docs/DEVELOPMENT.md`
-for the Redis test recipe.
+### Imaging
 
-## The honest AI boundary
+An authenticated upload is checked against the MIME allowlist, size cap, and
+decoded image bytes. The patient can only attach it to their own case. A
+provider must have authorized patient/case context. A random storage key is
+written to local disk or the configured S3-compatible backend; image routes
+re-check object authorization on read. The public test uses a private R2 bucket.
 
-`triage_engine.py` is a transparent keyword heuristic labelled
-`source="deterministic-rules"` — prioritisation, not diagnosis.
-`ai_provider.py` calls an operator-configured endpoint and persists exactly
-what it returns; with no provider configured it stores status
-`unavailable` and the UI says so. The application never fabricates model
-output, findings or confidence scores.
+If no clinical-vision provider is configured, analysis is persisted as
+`unavailable` and the UI says so. If configured, the external provider's
+response is stored as provider output and still requires clinician review.
 
-## Frontend
+## Sessions, access, and audit
 
-React 18 + Vite + Router v7, hand-authored CSS design tokens (no component
-library), self-hosted Inter + Space Grotesk variable fonts (OFL, zero
-runtime CDN). Auth state lives in a React context backed by cookie
-requests through one axios instance (CSRF auto-attach, single
-unauthorized-handler). Role-guarded routes, branded ErrorBoundary,
-`prefers-reduced-motion` support, and a graphite/aurora dark theme.
+- Session cookies are HttpOnly; raw tokens are not placed in local/session
+  storage. Logout revokes the server-side session.
+- Unsafe requests require both the CSRF cookie/header pair and a trusted Origin.
+- Patients are limited to their own data. Provider and admin roles are checked
+  server-side; UI route guards are only presentation.
+- Admin routes include user provisioning and audit access. Anonymous admin
+  signup is prohibited even when isolated public testing enables staff signup.
+- Audit rows capture security-relevant action metadata. Clinical narrative is
+  deliberately excluded from audit details.
 
-## Data flow example — new intake
+## Environment profiles
 
-`POST /consultations` (patient) → symptom parsing → `triage_engine.assess()`
-→ level + score + labelled reasoning persisted → audit record → appears in
-the clinician `GET /triage/queue` ordered by score. Clinician review
-`PATCH /consultations/{id}` accepts only the allowlisted fields, stamps
-`completed_at`, and audits the *shape* of the change (field names + status)
-without copying clinical prose into the audit log.
+| Concern | Local development | Public portfolio environment |
+| --- | --- | --- |
+| Frontend | Vite dev server, usually port 3000 | Vercel static SPA |
+| API | Uvicorn, port 8000 | Render Docker web service |
+| Database | SQLite default; disposable local records | Isolated Render PostgreSQL, free-tier expiry applies |
+| Rate limiting | In-process fallback or local Redis | Render free Key Value / Redis-compatible service |
+| Media | `STORAGE_DIR` | Private Cloudflare R2 bucket via S3 API |
+| Staff signup | Local seeded accounts for development | Explicitly enabled for patient/clinician testing; admin always blocked |
+| Clinical AI | Disabled unless deliberately configured | Disabled; analysis reports unavailable |
+
+The public environment is temporary and synthetic-only. See
+[deployment limits](DEPLOYMENT.md) and
+[portfolio testing steps](PORTFOLIO_TESTING.md).
+
+## Frontend structure
+
+The frontend uses React 18, React Router, Axios, and hand-authored CSS design
+tokens with self-hosted Inter and Space Grotesk variable fonts. Auth state is
+managed in React context; a shared Axios client handles credentials, CSRF
+headers, and unauthorized responses. Role-aware routes, a recoverable API
+connection state, reduced-motion support, and a graphite/aurora theme form the
+main UI shell.
+
+The source is organized under `frontend/src`: auth state, API client, shared UI
+components, route pages, icons, and styles. Playwright journeys live in
+`frontend/e2e/` and use isolated synthetic data.

@@ -4,6 +4,21 @@ All notable changes to Cadence Health are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 this project uses semantic versioning.
 
+## [Unreleased]
+
+### Added
+- Account-based public synthetic test environment with an isolated Render API,
+  PostgreSQL, Redis-compatible rate limiter, and private object storage.
+- A current live signup capture and refreshed GitHub social preview.
+- Complete public testing, deployment, architecture, API, and asset provenance
+  documentation.
+
+### Changed
+- Rebuilt the repository landing page as a portfolio-focused technical guide;
+  removed retired deployment status and outdated hosting runbook details.
+- Removed the old Render deploy-hook job; the current test API deploys from the
+  branch configured in the Render Blueprint.
+
 ## [1.0.0] — 2026-10-22
 
 First public release of the Cadence Health portfolio rebuild.
