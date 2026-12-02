@@ -7,6 +7,9 @@ export const API_BASE_URL =
 
 export const api = axios.create({
   baseURL: API_BASE_URL,
+  // A sleeping or unavailable API must not keep the entire SPA on its boot
+  // splash forever. AuthProvider turns this timeout into a recoverable state.
+  timeout: 15000,
   // Authentication now rides on HttpOnly cookies, so every request must send
   // them cross-origin (same-site on localhost, explicit CORS on the backend).
   withCredentials: true,
@@ -83,6 +86,9 @@ export function errorMessage(error, fallback = 'Something went wrong.') {
   }
   if (error?.code === 'ERR_NETWORK') {
     return 'Cannot reach the Cadence API. Is the backend running on ' + API_BASE_URL + '?';
+  }
+  if (error?.code === 'ECONNABORTED' || error?.code === 'ETIMEDOUT') {
+    return 'The Cadence API did not respond in time. Please retry in a moment.';
   }
   return error?.message || fallback;
 }

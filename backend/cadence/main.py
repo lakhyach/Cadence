@@ -251,9 +251,13 @@ def get_csrf(response: Response):
 @app.post("/auth/register", response_model=UserOut, status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_csrf)])
 def register(payload: RegisterRequest, request: Request, db: Session = Depends(get_db)):
     ratelimit.enforce(f"auth:{client_ip(request)}", settings.auth_rate_limit())
-    # Privilege-escalation guard: self-service staff/admin sign-up is a demo
-    # convenience, never a production default.
-    if payload.role != UserRole.PATIENT and settings.is_production and not settings.allow_staff_self_registration:
+    # Provider self-signup is an explicit opt-in for isolated public test
+    # environments. Admin accounts are always provisioned through the
+    # possession-gated bootstrap or an existing administrator.
+    if settings.is_production and (
+        payload.role == UserRole.ADMIN
+        or (payload.role != UserRole.PATIENT and not settings.allow_staff_self_registration)
+    ):
         raise HTTPException(
             status_code=403,
             detail="Staff accounts are provisioned by an administrator in production.",

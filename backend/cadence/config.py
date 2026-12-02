@@ -57,11 +57,10 @@ class Settings:
     session_expire_minutes: int = field(
         default_factory=lambda: int(os.getenv("SESSION_EXPIRE_MINUTES", "720"))
     )
-    # Self-service registration of staff roles (physician/nurse/specialist/
-    # admin). Only consulted when CADENCE_ENV=production: staff self-signup is
-    # refused there unless this is explicitly set to true, so a production
-    # deployment is fail-safe by default. Development keeps it open so the
-    # demo remains explorable across all roles.
+    # Self-service registration of provider roles (physician/nurse/specialist).
+    # Only consulted in production and intended for isolated synthetic test
+    # deployments. Admin signup is always disabled; admins use the bootstrap
+    # flow or are provisioned by an existing administrator.
     allow_staff_self_registration: bool = field(
         default_factory=lambda: os.getenv("ALLOW_STAFF_SELF_REGISTRATION", "false").lower() == "true"
     )

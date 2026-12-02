@@ -5,7 +5,7 @@ import { Alert, Button, Field, ThemeToggle } from '../ui';
 import { IconCheck, IconEye, IconEyeOff, LogoMark } from '../icons';
 
 export default function AuthPage() {
-  const { login, register } = useAuth();
+  const { login, register, connectionError, retryConnection } = useAuth();
   const [mode, setMode] = useState('login'); // login | register
   const [form, setForm] = useState({ email: '', password: '', full_name: '', role: 'patient' });
   const [showPassword, setShowPassword] = useState(false);
@@ -77,6 +77,16 @@ export default function AuthPage() {
               ? 'Welcome back. Enter your credentials to continue.'
               : 'Register as a patient or clinician to use the Cadence workspace.'}
           </p>
+
+          {connectionError && (
+            <div className="auth__connection" role="alert">
+              <div>
+                <strong>Workspace temporarily unavailable</strong>
+                <p>Cadence could not reach its service. Your account and data have not been changed.</p>
+              </div>
+              <Button type="button" variant="secondary" size="sm" onClick={retryConnection}>Retry connection</Button>
+            </div>
+          )}
 
           {error && <div style={{ marginBottom: 'var(--s-4)' }}><Alert kind="error">{error}</Alert></div>}
 

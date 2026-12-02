@@ -62,6 +62,18 @@
 .auth__form { width: 100%; max-width: 384px; animation: fade-up var(--dur-4) var(--ease-out) both; }
 .auth__form h1 { font-family: var(--font-display); font-size: 1.6rem; letter-spacing: -0.03em; margin-bottom: var(--s-1); }
 .auth__form .lede { color: var(--ink-muted); margin-bottom: var(--s-6); font-size: 0.94rem; }
+.auth__connection {
+  display: grid;
+  gap: var(--s-3);
+  margin-bottom: var(--s-4);
+  padding: var(--s-4);
+  border: 1px solid var(--amber-400, #d7a34a);
+  border-radius: var(--r-md);
+  background: var(--surface-inset);
+  color: var(--ink);
+  font-size: 0.88rem;
+}
+.auth__connection p { margin-top: var(--s-1); color: var(--ink-muted); line-height: 1.45; }
 .auth__switch { margin-top: var(--s-5); text-align: center; font-size: 0.88rem; color: var(--ink-muted); }
 .auth__theme { position: absolute; top: var(--s-6); right: var(--s-6); }
 

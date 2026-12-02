@@ -21,36 +21,40 @@ function purgeLegacyStorage() {
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [status, setStatus] = useState('loading'); // loading | authed | anon
+  const [connectionError, setConnectionError] = useState(false);
 
-  // Bootstrap: purge legacy tokens, obtain a CSRF token, then try to restore an existing session.
+  const checkSession = useCallback(async () => {
+    setStatus('loading');
+    setConnectionError(false);
+    try {
+      // One bounded request is enough to distinguish an anonymous visitor from
+      // an unavailable API. Fetch CSRF only after restoring a real session.
+      const res = await api.get('/auth/me');
+      setUser(res.data);
+      setStatus('authed');
+      try {
+        await refreshCsrf();
+      } catch {
+        // Protected writes will retry CSRF acquisition through the interceptor.
+      }
+    } catch (error) {
+      setUser(null);
+      setStatus('anon');
+      setConnectionError(!error?.response || error.response.status >= 500 || error.response.status === 429);
+    }
+  }, []);
+
+  // Bootstrap with a bounded session check so an unavailable API cannot trap
+  // new visitors on the loading screen.
   useEffect(() => {
-    let active = true;
     purgeLegacyStorage();
     setUnauthorizedHandler(() => {
       setUser(null);
       setCsrfToken(null);
-      if (active) setStatus('anon');
+      setStatus('anon');
     });
-    (async () => {
-      try {
-        await refreshCsrf();
-      } catch {
-        /* API may be briefly unavailable; /auth/me below will decide. */
-      }
-      try {
-        const res = await api.get('/auth/me');
-        if (active) {
-          setUser(res.data);
-          setStatus('authed');
-        }
-      } catch {
-        if (active) setStatus('anon');
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, []);
+    checkSession();
+  }, [checkSession]);
 
   const login = useCallback(async (email, password) => {
     const body = new URLSearchParams({ username: email, password });
@@ -60,6 +64,7 @@ export function AuthProvider({ children }) {
     // The server rotates the CSRF token on login; adopt the returned value.
     setCsrfToken(res.data.csrf_token);
     setUser(res.data.user);
+    setConnectionError(false);
     setStatus('authed');
     return res.data.user;
   }, []);
@@ -87,6 +92,8 @@ export function AuthProvider({ children }) {
     () => ({
       user,
       status,
+      connectionError,
+      retryConnection: checkSession,
       login,
       register,
       logout,
@@ -94,7 +101,7 @@ export function AuthProvider({ children }) {
       isPatient: !!user && user.role === 'patient',
       isAdmin: !!user && user.role === 'admin',
     }),
-    [user, status, login, register, logout],
+    [user, status, connectionError, checkSession, login, register, logout],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

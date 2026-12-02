@@ -1,0 +1,67 @@
+services:
+  - type: web
+    name: cadence-public-test-api
+    runtime: docker
+    repo: https://github.com/lakhyach/Cadence
+    branch: codex/free-cadence-test-stack
+    plan: free
+    region: singapore
+    dockerContext: .
+    dockerfilePath: ./backend/cadence/Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: CADENCE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: cadence-public-test-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: cadence-public-test-redis
+          property: connectionString
+      - key: CORS_ORIGINS
+        value: https://cadence-health-orcin.vercel.app
+      - key: COOKIE_SAMESITE
+        value: none
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: ALLOW_STAFF_SELF_REGISTRATION
+        value: "true"
+      - key: RATE_LIMIT_FAIL_CLOSED
+        value: "true"
+      - key: STORAGE_BACKEND
+        value: s3
+      - key: S3_ENDPOINT_URL
+        value: https://f3f0add87c1fd70c77b4184c4d7851aa.r2.cloudflarestorage.com
+      - key: S3_BUCKET
+        value: cadence-public-test-media
+      - key: S3_REGION
+        value: auto
+      - key: S3_PREFIX
+        value: imaging
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: CLINICAL_AI_ENABLED
+        value: "false"
+
+  - type: keyvalue
+    name: cadence-public-test-redis
+    plan: free
+    region: singapore
+    ipAllowList: []
+    maxmemoryPolicy: noeviction
+    persistenceMode: off
+
+databases:
+  - name: cadence-public-test-db
+    databaseName: cadence
+    user: cadence
+    postgresMajorVersion: "16"
+    plan: free
+    region: singapore
+    ipAllowList: []

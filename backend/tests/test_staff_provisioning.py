@@ -96,7 +96,7 @@ def test_patient_registration_allowed_even_in_production(client, force_productio
 
 # --- Production fail-safe: staff self-signup refused ------------------------
 def test_staff_self_registration_blocked_in_production(client, force_production):
-    for role in ("physician", "nurse", "admin"):
+    for role in ("physician", "nurse", "specialist", "admin"):
         csrf = get_csrf(client)
         res = client.post(
             "/auth/register",
@@ -106,6 +106,30 @@ def test_staff_self_registration_blocked_in_production(client, force_production)
             cookies={"cadence_csrf": csrf},
         )
         assert res.status_code == 403, (role, res.status_code, res.text)
+
+
+def test_public_test_flag_allows_provider_but_never_admin_signup(client, force_production):
+    object.__setattr__(main.settings, "allow_staff_self_registration", True)
+    for role in ("physician", "nurse", "specialist"):
+        csrf = get_csrf(client)
+        res = client.post(
+            "/auth/register",
+            json={"email": f"test-{role}@example.com", "password": "password123",
+                  "full_name": f"Test {role}", "role": role},
+            headers={"X-CSRF-Token": csrf},
+            cookies={"cadence_csrf": csrf},
+        )
+        assert res.status_code == 201, (role, res.status_code, res.text)
+
+    csrf = get_csrf(client)
+    admin = client.post(
+        "/auth/register",
+        json={"email": "public-admin@example.com", "password": "password123",
+              "full_name": "Public Admin", "role": "admin"},
+        headers={"X-CSRF-Token": csrf},
+        cookies={"cadence_csrf": csrf},
+    )
+    assert admin.status_code == 403
 
 
 # --- /admin/users authorization (no anonymous privilege escalation) --------
