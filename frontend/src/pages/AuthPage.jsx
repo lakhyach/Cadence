@@ -1,8 +1,39 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { useAuth } from '../auth';
 import { errorMessage } from '../api/client';
 import { Alert, Button, Field, ThemeToggle } from '../ui';
 import { IconCheck, IconEye, IconEyeOff, LogoMark } from '../icons';
+
+const WORKFLOW_STEPS = [
+  { title: 'Patient intake', copy: 'Create a patient account and submit the fictional sample intake.' },
+  { title: 'Clinician review', copy: 'Sign out, create a separate clinician test account, and open the queue.' },
+  { title: 'Explore the record', copy: 'Review prioritisation, case history, and imaging with synthetic data.' },
+];
+
+function WorkflowGuide({ compact = false }) {
+  const titleId = useId();
+  return (
+    <section className={`auth-journey ${compact ? 'auth-journey--compact' : ''}`} aria-labelledby={titleId}>
+      <div className="auth-journey__topline">
+        <span className="auth-journey__eyebrow">A quick product tour</span>
+        <span className="auth-journey__count">03 steps</span>
+      </div>
+      <h2 id={titleId}>Follow a case from intake to review.</h2>
+      <ol className="auth-journey__steps">
+        {WORKFLOW_STEPS.map((step, index) => (
+          <li className="auth-journey__step" key={step.title}>
+            <span className="auth-journey__number" aria-hidden="true">0{index + 1}</span>
+            <div className="auth-journey__copy">
+              <strong>{step.title}</strong>
+              <p>{step.copy}</p>
+            </div>
+          </li>
+        ))}
+      </ol>
+      <p className="auth-journey__note">Synthetic information only · Clinician roles are test personas, not credential-verified accounts.</p>
+    </section>
+  );
+}
 
 export default function AuthPage() {
   const { login, register, connectionError, isWaking, retryConnection } = useAuth();
@@ -64,15 +95,7 @@ export default function AuthPage() {
             <li><IconCheck size={18} /> Medical imaging upload with access-controlled storage</li>
             <li><IconCheck size={18} /> Clear separation of model output, heuristics and clinical findings</li>
           </ul>
-          <div className="auth__try">
-            <strong>Try the complete workflow</strong>
-            <ol>
-              <li>Create a patient test account and submit the sample intake.</li>
-              <li>Sign out, then create a separate clinician test account.</li>
-              <li>Open the review queue and work through the synthetic case.</li>
-            </ol>
-            <p>Clinician roles are unverified test personas. Use fictional information and images only.</p>
-          </div>
+          <WorkflowGuide />
         </div>
         <p className="auth__foot">Public test environment · synthetic data · not a medical device</p>
       </aside>
@@ -87,21 +110,14 @@ export default function AuthPage() {
               : 'Register as a patient or clinician to use the Cadence workspace.'}
           </p>
 
-          <div className="auth__try auth__try--mobile">
-            <strong>Try the complete workflow</strong>
-            <ol>
-              <li>Create a patient account and load the fictional sample intake.</li>
-              <li>Sign out and create a separate clinician test account.</li>
-              <li>Open the queue and review the case.</li>
-            </ol>
-            <p>Clinician roles are unverified test personas. Use fictional information only.</p>
-          </div>
+          <WorkflowGuide compact />
 
           {(connectionError || isWaking) && (
-            <div className="auth__connection" role="alert" aria-live="assertive">
-              <div>
-                <strong>{isWaking ? 'Waking the test service…' : 'Workspace temporarily unavailable'}</strong>
-                <p>{isWaking ? 'The free test API may need up to a minute to start. Keep this page open.' : 'The free test API may be starting after inactivity. Your account and data have not been changed.'}</p>
+            <div className="auth__connection" role="status" aria-live="polite">
+              <span className={`auth__connection-dot ${isWaking ? 'is-waking' : ''}`} aria-hidden="true" />
+              <div className="auth__connection-copy">
+                <strong>{isWaking ? 'Waking the public test API' : 'The public test API may be asleep'}</strong>
+                <p>{isWaking ? 'The free service can take about a minute to respond. Keep this page open.' : 'Free hosting pauses after inactivity. Wake the service, then continue signing in or creating an account.'}</p>
               </div>
               <Button type="button" variant="secondary" size="sm" onClick={retryConnection} disabled={isWaking}>{isWaking ? 'Waking…' : 'Wake service'}</Button>
             </div>
